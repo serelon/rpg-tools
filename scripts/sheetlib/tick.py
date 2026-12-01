@@ -295,7 +295,7 @@ def _event(raw, ref, file_index, idx):
 
 class Tick:
     def __init__(self, sheet, tick_id, end, start=None, occurrences=(), checkpoint="month",
-                 ignore=()):
+                 ignore=(), stops=True):
         if not isinstance(tick_id, str) or not re.match(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$", tick_id):
             raise TickError("invalid tick id %r" % (tick_id,))
         if checkpoint not in CHECKPOINTS:
@@ -305,6 +305,9 @@ class Tick:
         self.end = self.cal.day(end, end=True)
         self.checkpoint = checkpoint
         self.ignore = set(ignore)  # history stems left out (re-running a tick for drift)
+        self.stops_on = stops      # honour "stop": true on rolls and transitions
+        self.stops = []            # what stopped this tick (on its last day)
+        self.requested = self.end
         self.occ_raw = [[n, d, dict(p or {})] for n, d, p in occurrences]
         self.sink = Sink()
         self.report = Report()
@@ -338,8 +341,11 @@ class Tick:
         for sim in self.sims:
             for hf in sim.sheet.history:
                 if hf.stem == "tick-%s" % self.id:
-                    raise TickError("%s already has history/tick-%s.json (retract it by "
-                                    "deleting the file)" % (sim.name, self.id))
+                    thr = [r["tick"].get("through") for r in hf.events if isinstance(r, dict)
+                           and isinstance(r.get("tick"), dict) and r["tick"].get("end")]
+                    raise TickError("%s already has history/tick-%s.json (ticked through %s): "
+                                    "--resume shows what it wrote; `sheet.py undo` retracts it"
+                                    % (sim.name, self.id, thr[-1] if thr else "?"))
                 for raw in hf.events:
                     t = raw.get("tick") if isinstance(raw, dict) else None
                     if isinstance(t, dict) and isinstance(t.get("through"), str):
@@ -357,11 +363,16 @@ class Tick:
             self._carry_in(sim)
             sim.start_vals = {}
         self.prev_rolls = {}
-        for sim in self.sims:
-            sim.set_today(self.start)
-            self._rolls(sim, self.start, baseline=True)
-        for day in range(self.start, self.end + 1):
+        for sim in self.sims:  # what was already true at the end of the day before the tick
+            self._rolls(sim, self.start - 1, baseline=True)
+        day = self.start
+        while day <= self.end:
             self._day(day)
+            day += 1
+        dropped = [o for o in self.occ_raw if self.cal.day(o[1]) > self.end]
+        if dropped:
+            self.occ_raw = [o for o in self.occ_raw if self.cal.day(o[1]) <= self.end]
+            self.report.dropped_occurrences = dropped
         self._finish()
         return self.report
 
@@ -403,6 +414,8 @@ class Tick:
             sim.write_back()
             self._transitions(sim, day, fields)
             self._rolls(sim, day)
+        if self.stops and day < self.end:
+            self.end = day  # a decision is due: the whole tree finishes the day, then stops
         if self._is_checkpoint(day):
             for sim in self.sims:
                 if sim.was_active:
@@ -615,6 +628,11 @@ class Tick:
             for bk, v in sim.bal.items():
                 if bk[0] == "e" and bk[1] == lname and bk[3] in fields:
                     out[bk] = sim.dawn_vals.get(bk)
+            for t in ts:  # a held row is rechecked every day, moved or not
+                for e in sim.folder.state.live_entries(lname):
+                    if e.data.get("held_%s" % t["id"]):
+                        out.setdefault(("e", lname, e.data["id"], t["field"]),
+                                       e.data.get(t["field"]))
         return out
 
     def _transitions(self, sim, day, watched):
@@ -622,16 +640,35 @@ class Tick:
             e = (sim.folder.state.lists.get(lname) or {}).get(eid)
             if e is None or e.retired:
                 continue
-            after = e.data.get(field)
             for t in sim.rules.transitions[lname]:
-                if t["field"] != field:
+                if t["field"] != field or e.retired:
                     continue
+                after = e.data.get(field)
+                hk = "held_%s" % t["id"]
+                held = bool(e.data.get(hk))
                 # the list-view row: stored fields plus computed list fields
                 row = next((dict(r) for r in sim.env.list_view().get(lname, [])
                             if r["id"] == eid), dict(e.data))
+                row["_date"] = self.cal.date(day)
                 at = sim.ev(t["at"], {"entry": row}, "transitions.%s.%s.at" % (lname, t["id"]))
-                if not (is_number(at) and _num(before) < at <= _num(after) + EPS):
+                if not is_number(at):
                     continue
+                crossed = _num(before) < at <= _num(after) + EPS
+                if not (crossed or (held and _num(after) >= at - EPS)):
+                    continue
+                if t.get("when") is not None and not sim.ev(
+                        t["when"], {"entry": row}, "transitions.%s.%s.when" % (lname, t["id"])):
+                    e.data[field] = normalise(at)  # held at the threshold until the guard opens
+                    if not held:
+                        e.data[hk] = True
+                        if t.get("blocked"):
+                            self._owe(sim, day, "blocked:%s" % t["id"], t["blocked"], eid,
+                                      stop=t.get("stop"))
+                    sim.folder.state.bump()
+                    continue
+                if held:
+                    e.data[hk] = False
+                    sim.folder.state.bump()
                 effects = [self._template(sim, x, row, lname, t["id"]) for x in t["effects"]]
                 raw = {"date": self.cal.date(day),
                        "when": "tick %s: %s %s" % (self.id, t["id"], eid),
@@ -641,8 +678,9 @@ class Tick:
                     self.report.transitions.append({"sheet": sim.name, "date": raw["date"],
                                                     "list": lname, "entry": eid,
                                                     "transition": t["id"]})
-                if t.get("roll"):
-                    self._owe(sim, day, "transition:%s" % t["id"], t["roll"], eid)
+                if t.get("roll") or t.get("stop"):
+                    self._owe(sim, day, "transition:%s" % t["id"], t.get("roll") or t["id"], eid,
+                              stop=t.get("stop"))
 
     def _template(self, sim, eff, row, lname, tid):
         out = {}
@@ -654,13 +692,18 @@ class Tick:
                 out[k] = _subst(v, row)
         return out
 
-    def _owe(self, sim, day, rid, message, entry):
+    def _owe(self, sim, day, rid, message, entry, stop=False):
         o = {"sheet": sim.name, "date": self.cal.date(day), "roll": rid, "message": message}
         if entry is not None:
             o["entry"] = entry
+        if stop:
+            o["stop"] = True
+            if self.stops_on:
+                self.stops.append(o)
         self.report.owed.append(o)
 
     def _rolls(self, sim, day, baseline=False):
+        sim.set_today(day)
         for rid, rd in sim.rules.rolls.items():
             if rd["scope"] == "sheet":
                 items = [(None, {})]
@@ -670,8 +713,10 @@ class Tick:
             for eid, loc in items:
                 now = bool(sim.ev(rd["when"], loc, "rolls.%s.when" % rid))
                 k = (sim.name, rid, eid)
-                if not baseline and now and not self.prev_rolls.get(k):
-                    self._owe(sim, day, rid, rd["message"], eid)
+                # a row first seen with its condition already true is not a change
+                was = self.prev_rolls.get(k, now if eid is not None else False)
+                if not baseline and now and not was:
+                    self._owe(sim, day, rid, rd["message"], eid, stop=rd.get("stop"))
                 self.prev_rolls[k] = now
 
     # -- checkpoints
@@ -685,7 +730,10 @@ class Tick:
             t["end"] = True
             t["checkpoint"] = self.checkpoint
             if self.occ_raw:
-                t["occur"] = self.occ_raw
+                t["occur"] = [o for o in self.occ_raw if self.cal.day(o[1]) <= day]
+            if self.stops:
+                t["stopped"] = [dict(o) for o in self.stops]
+                t["requested"] = self.cal.date(self.requested)
             carry = {}
             for k, v in sim.folder.state.values.items():
                 if _integer(sim.model, k) and is_number(v):

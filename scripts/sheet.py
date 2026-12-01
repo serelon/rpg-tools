@@ -5,6 +5,7 @@ A character is resolved, not stored: a ledger of dated events
 (``history/*.json``), folded up to a date, against a rules pack.
 
     sheet.py resolve SHEET [--at D] [--gm|--player] [--provenance on|off] [--compact]
+                     [--summary] [--section NAME ...]
     sheet.py export SHEET [--at D] [--provenance on|off] [--key NAME]
     sheet.py validate SHEET [--at D] [--strict] [--ticks] [--json]
     sheet.py quote SHEET KEY [--by N] [--at D] [--json]
@@ -16,6 +17,7 @@ A character is resolved, not stored: a ledger of dated events
     sheet.py event SHEET --file PATH|- --source S [--date D]
     sheet.py tick SHEET --id ID [--from D] --to D [--occur NAME@D[:k=v]] [--itinerary F]
                  [--checkpoint day|week|month|skip] [--dry-run] [--json]
+    sheet.py undo SHEET --after D [--source S ...] [--dry-run]
     sheet.py history SHEET [KEY] [--at D] [--json]
     sheet.py diff SHEET --from D --to D [--player] [--json]
 
@@ -125,10 +127,13 @@ def rel(path):
 # ------------------------------------------------------------------ commands
 
 def cmd_resolve(a):
+    from sheetlib.output import select_sections, summary
     sheet = load_sheet(a.sheet)
     view = "player" if a.player else "gm"
     doc, res = resolve_full(sheet, at=a.at, view=view, provenance=a.provenance == "on")
-    out(to_json(doc, compact=a.compact))
+    if a.section:
+        doc = select_sections(doc, a.section)
+    out(summary(doc) if a.summary else to_json(doc, compact=a.compact))
     emit_warnings(res.warnings, a.quiet)
     return 0
 
@@ -347,11 +352,43 @@ def _occurrences(a):
     return occ
 
 
+def _tick_resume(a, sheet):
+    """--resume: the tick already exists → show what it wrote, change nothing."""
+    path = os.path.join(sheet.dir, "history", "tick-%s.json" % a.id)
+    if not os.path.exists(path):
+        return None
+    with open(path, encoding="utf-8") as fh:
+        evs = json_loads(fh.read()).get("events", [])
+    end = next((e["tick"] for e in reversed(evs) if isinstance(e.get("tick"), dict)
+                and e["tick"].get("end")), {})
+    L = ["tick %s already written: %s → %s (%d events in %s)" % (
+        a.id, end.get("from", "?"), end.get("through", "?"), len(evs), rel(path))]
+    if end.get("stopped"):
+        L.append("stopped early (asked for %s): %s" % (end.get("requested"), "; ".join(
+            "%s%s" % (o["roll"], " [%s]" % o["entry"] if o.get("entry") else "")
+            for o in end["stopped"])))
+    for e in evs:
+        if (e.get("tick") or {}).get("kind") == "transition":
+            L.append("  %s  %s" % (e["date"], e.get("when", "")))
+    if end.get("owed"):
+        L.append("rolls owed:")
+        for o in end["owed"]:
+            L.append("  %s  %s%s: %s" % (o["date"], o["roll"],
+                                         " [%s]" % o["entry"] if o.get("entry") else "",
+                                         o["message"]))
+    out("\n".join(L))
+    return 0
+
+
 def cmd_tick(a):
     from sheetlib.tick import Tick
     sheet = load_sheet(a.sheet)
+    if a.resume:
+        done = _tick_resume(a, sheet)
+        if done is not None:
+            return done
     t = Tick(sheet, a.id, a.to, start=a.from_, occurrences=_occurrences(a),
-             checkpoint=a.checkpoint)
+             checkpoint=a.checkpoint, stops=not a.no_stop)
     rep = t.run()
     plans = t.plan_writes()
     if not a.dry_run:
@@ -363,7 +400,9 @@ def cmd_tick(a):
                         "flows": rep.flows, "overflow": rep.overflow,
                         "transitions": rep.transitions, "owed": rep.owed,
                         "hours": rep.hours, "assignments": rep.assignments,
-                        "stocks": rep.stocks, "warnings": rep.warnings},
+                        "stocks": rep.stocks, "warnings": rep.warnings,
+                        "stopped": t.stops, "requested": t.cal.date(t.requested),
+                        "dropped_occurrences": getattr(rep, "dropped_occurrences", [])},
                        ensure_ascii=False, indent=2))
     else:
         out(_tick_text(a, t, rep, plans))
@@ -398,13 +437,44 @@ def _tick_text(a, t, rep, plans):
                 for p, per in provs.items())))
     for tr in rep.transitions:
         L.append("  %s  %s/%s %s" % (tr["date"], tr["list"], tr["entry"], tr["transition"]))
+    if t.stops:
+        L.append("STOPPED at %s (asked for %s): a decision is due. Decide, write it dated %s "
+                 "or later, then tick again." % (t.cal.date(t.end), t.cal.date(t.requested),
+                                                  t.cal.date(t.end + 1)))
+        for o in t.stops:
+            L.append("  %s%s: %s" % (o["roll"], " [%s]" % o["entry"] if o.get("entry") else "",
+                                     o["message"]))
+    for o in getattr(rep, "dropped_occurrences", []):
+        L.append("not reached (tick again to fire it): %s@%s" % (o[0], o[1]))
     if rep.owed:
-        L.append("rolls owed (you should roll these now, prolly):")
+        L.append("rolls owed (roll these now):")
         for o in rep.owed:
             L.append("  %s  %s%s: %s" % (o["date"], o["roll"],
                                          " [%s]" % o["entry"] if o.get("entry") else "",
                                          o["message"]))
     return "\n".join(L)
+
+
+def cmd_undo(a):
+    from sheetlib import undo
+    sheet = load_sheet(a.sheet)
+    p = undo.plan(sheet, a.after, a.source)
+    head = "DRY RUN " if a.dry_run else ""
+    L = ["%sundo after %s: %d tick file(s), %d event(s) from %s" % (
+        head, a.after, len(p["files"]), sum(len(f["drop"]) for f in p["events"]),
+        ", ".join(a.source) or "no sources")]
+    for f in p["files"]:
+        L.append("tick file %s (%d events):" % (rel(f["path"]), len(f["events"])))
+        L.extend("  " + json.dumps(e, ensure_ascii=False) for e in f["events"])
+    for f in p["events"]:
+        L.append("from %s:" % rel(f["path"]))
+        L.extend("  " + json.dumps(e, ensure_ascii=False) for e in f["drop"])
+    if not p["files"] and not p["events"]:
+        L.append("(nothing to remove)")
+    if not a.dry_run:
+        undo.apply_plan(p)
+    out("\n".join(L))
+    return 0
 
 
 def _touches(eff, key):
@@ -542,6 +612,10 @@ def build_parser():
     g.add_argument("--player", action="store_true", help="player view (gm_only stripped)")
     sp.add_argument("--provenance", choices=("on", "off"), default="on")
     sp.add_argument("--compact", action="store_true")
+    sp.add_argument("--summary", action="store_true", help="short human-readable text instead of JSON")
+    sp.add_argument("--section", action="append", metavar="NAME",
+                    help="only this part (repeatable): a shape group/section, a list, values, "
+                         "derived, spans, mounts, notices, warnings")
     sp.set_defaults(func=cmd_resolve)
 
     sp = base("export", "player-view JS fragment (DATA.sheet = ...)")
@@ -621,9 +695,21 @@ def build_parser():
     sp.add_argument("--occur", action="append", metavar="NAME@DATE[:k=v,...]")
     sp.add_argument("--itinerary", metavar="FILE", help="JSON list of {occur, date, params}")
     sp.add_argument("--checkpoint", choices=("day", "week", "month", "skip"), default="month")
+    sp.add_argument("--resume", action="store_true",
+                    help="if tick-ID already exists, show what it wrote instead of refusing")
+    sp.add_argument("--no-stop", action="store_true",
+                    help="run through rolls/transitions marked stop (still listed as owed)")
     sp.add_argument("--dry-run", action="store_true")
     sp.add_argument("--json", action="store_true")
     sp.set_defaults(func=cmd_tick)
+
+    sp = base("undo", "remove events written after a date (rerolled turns), across the tree")
+    sp.add_argument("--after", type=date_arg, required=True, metavar="D")
+    sp.add_argument("--source", action="append", default=[], metavar="S",
+                    help="history file stem whose later events go (repeatable); ticks that "
+                         "started after D always go")
+    sp.add_argument("--dry-run", action="store_true")
+    sp.set_defaults(func=cmd_undo)
 
     sp = base("history", "fold-ordered events")
     sp.add_argument("key", metavar="KEY", nargs="?")

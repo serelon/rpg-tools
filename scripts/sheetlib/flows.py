@@ -254,10 +254,19 @@ class TickRules:
                         if k in e:
                             e[k] = compile_slot(e[k], "%s.effects.%s" % (site, k))
                 roll = t.get("roll")
-                if roll is not None and not isinstance(roll, str):
-                    raise SheetError("%s.roll must be text" % site)
+                for k in ("roll", "blocked"):
+                    if t.get(k) is not None and not isinstance(t[k], str):
+                        raise SheetError("%s.%s must be text" % (site, k))
+                if not isinstance(t.get("stop", False), bool):
+                    raise SheetError("%s.stop must be true or false" % site)
+                bad = [k for k in t if k not in ("field", "at", "effects", "roll", "when",
+                                                 "blocked", "stop", "note")]
+                if bad:
+                    raise SheetError("%s: unknown key(s) %s" % (site, ", ".join(sorted(bad))))
                 out.append({"id": tid, "field": t.get("field", "progress"),
                             "at": compile_slot(t["at"], site + ".at"),
+                            "when": compile_slot(t["when"], site + ".when") if "when" in t else None,
+                            "blocked": t.get("blocked"), "stop": t.get("stop", False),
                             "effects": effs, "roll": roll})
             self.transitions[lname] = out
         self.rolls = {}
@@ -269,8 +278,11 @@ class TickRules:
             if scope != "sheet" and not (isinstance(scope, str) and scope.startswith("list:")
                                          and scope[5:] in model.lists):
                 raise SheetError("%s.scope must be sheet or list:NAME" % site)
+            if not isinstance(rd.get("stop", False), bool):
+                raise SheetError("%s.stop must be true or false" % site)
             self.rolls[rid] = {"when": compile_slot(rd["when"], site + ".when"),
-                               "message": str(rd.get("message", rid)), "scope": scope}
+                               "message": str(rd.get("message", rid)), "scope": scope,
+                               "stop": rd.get("stop", False)}
 
     @property
     def empty(self):

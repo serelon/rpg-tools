@@ -27,7 +27,7 @@ class ExprError(Exception):
 BUILTINS = frozenset([
     "sum", "count", "min", "max", "table", "catalog", "clamp", "if", "_if",
     "round", "floor", "ceil", "abs", "rank", "get",
-    "today", "day", "all", "any", "has", "span_open", "select", "bor", "bits",
+    "today", "day", "all", "any", "has", "span_open", "select", "bor", "bits", "lowbit", "bmissing",
 ])
 
 # Names that may never be a trait key's first segment, derived key, class,
@@ -548,6 +548,13 @@ class Evaluator:
         if name == "bits":
             need(1)
             return bin(_bitmask(args[0], "bits()")).count("1")
+        if name == "lowbit":
+            need(1)
+            x = _bitmask(args[0], "lowbit()")
+            return x & -x
+        if name == "bmissing":
+            need(2)
+            return _bitmask(args[1], "bmissing()") & ~_bitmask(args[0], "bmissing()")
         if name == "select":
             need(2)
             xs, flags = _items(args[0], "select"), _items(args[1], "select")

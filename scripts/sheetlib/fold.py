@@ -857,12 +857,14 @@ class Folder:
                            key=eff["gain"], ref=ev.ref)
         lst = self.state.lists.setdefault(lname, {})
         old = lst.get(eid)
-        if old is not None and not old.retired:
-            return self._bad(ev, "gain %s: entry %s is already live" % (eff["gain"], eid), eff["gain"])
         data = {"id": eid}
         for k, v in (eff.get("entry") or {}).items():
             if k != "id" and v is not None:
                 data[k] = copy.deepcopy(v)
+        if old is not None and not old.retired:
+            if normalise(old.data) == normalise(data):
+                return  # the same row gained again (a rerolled turn): a silent no-op
+            return self._bad(ev, "gain %s: entry %s is already live" % (eff["gain"], eid), eff["gain"])
         refs = old.refs if old is not None else []
         if ev.ref not in refs:
             refs.append(ev.ref)
