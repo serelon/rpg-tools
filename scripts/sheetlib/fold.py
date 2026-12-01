@@ -246,6 +246,9 @@ class StateEnv(Env):
     def span_open(self, kind):
         return any(sp.kind == kind and sp.end is None for sp in self.state.spans.values())
 
+    def date_text(self, n):
+        return self.engine.calendar.display(n)
+
     def rank(self, key, local):
         if not valid_key(key):
             raise ExprError("rank(): invalid key %r" % key)

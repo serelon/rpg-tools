@@ -249,5 +249,85 @@ class TestBitsAndSummary(TickCase):
         self.assertEqual(code, 2)
 
 
+class TestReport(TickCase):
+    REPORT = {
+        "summary": "fmt('{} folk, margin {}', folk, margin)",
+        "header": "fmt('day {}', date(today()))",
+        "cards": [{"label": "Folk", "value": "folk", "sub": "fmt('{.1} each', 1.25)",
+                   "tone": "if(margin >= 0, 'success', 'danger')"},
+                  {"label": "Honey", "value": "if(bees > 0, folk, None)"}],
+        "meters": [{"label": "Food", "value": "4", "max": "10", "text": "'<b>'",
+                    "marks": [{"at": "6", "label": "'cap'", "tone": "'success'"},
+                              {"at": "8", "label": "'soon'", "style": "dashed"}]}],
+        "columns": [{"title": "Rooms <all>", "icon": "home", "list": "rooms",
+                     "order": "entry.n", "limit": 2, "text": "entry.name", "badge": "entry.kind"},
+                    {"title": "Owed", "icon": "bell", "owed": True}],
+        "since": True,
+        "buttons": [{"label": "More", "prompt": "Say \"hi\" & <go>"}]}
+
+    def make(self, report=None):
+        self.pack({"traits": {"folk": num(), "margin": num(), "bees": num()},
+                   "lists": {"rooms": {}},
+                   "flows": {"grow": {"produce": {"folk": 1}}},
+                   "rolls": {"crowd": {"when": "folk >= 2", "message": "crowded"},
+                             "always": {"when": "folk >= 0", "message": "a bell <now>"}}})
+        write_json(self.p("pack/shape.json"), {"id": "s", "groups": {},
+                                               "report": report or self.REPORT})
+        rooms = [{"gain": "list.rooms", "id": "r%d" % i,
+                  "entry": {"n": i, "name": "<room %d>" % i, "kind": "farm"}} for i in range(5)]
+        return self.sheet("v", start({"set": "folk", "to": 0}, *rooms))
+
+    def test_inline_fragment(self):
+        v = self.make()
+        self.tick(v, "t1", "1200-01-03", start="1200-01-01")
+        code, out, err = cli("report", v, "--inline", "--since", "t1", "--thread", "a <thread>")
+        self.assertEqual(code, 0, err)
+        self.assertTrue(out.startswith('<div style="background:transparent'))
+        self.assertNotIn("<!DOCTYPE", out)
+        self.assertIn('<h2 class="sr-only">3 folk, margin 0</h2>', out)
+        self.assertIn("day 1200-01-03", out)
+        self.assertIn("1.2 each", out)  # {.1}; banker's rounding of 1.25 is Python's
+        self.assertNotIn("Honey", out)  # a null value skips its card
+        self.assertIn("dashed", out)
+        self.assertIn("&lt;room 0&gt;", out)
+        self.assertNotIn("<room", out)
+        self.assertIn("and 3 more", out)
+        self.assertIn("Rooms &lt;all&gt;", out)
+        self.assertIn("crowded", out)       # owed by the --since tick
+        self.assertIn("a bell &lt;now&gt;", out)  # a sheet roll true right now
+        self.assertIn("a &lt;thread&gt;", out)
+        self.assertIn("Since last skip", out)
+        self.assertIn('onclick="sendPrompt(&quot;Say \\&quot;hi\\&quot; &amp; &lt;go&gt;&quot;)"', out)
+        self.assertNotIn("<b>", out)
+
+    def test_page_and_errors(self):
+        v = self.make()
+        code, out, err = cli("report", v)
+        self.assertEqual(code, 0, err)
+        self.assertTrue(out.startswith("<!DOCTYPE html>"))
+        code, out, err = cli("report", v, "--since", "nope")
+        self.assertEqual(code, 2)
+        bad = json.loads(json.dumps(self.REPORT))
+        bad["meters"][0]["marks"][0]["style"] = "dotted"
+        v = self.make(bad)
+        code, out, err = cli("report", v)
+        self.assertEqual(code, 2)
+        self.assertIn("solid or dashed", err)
+
+    def test_fmt_date_and_ordinal_tokens(self):
+        from sheetlib.calendar import Calendar
+        from sheetlib.expr import DictEnv, Evaluator, ExprError, compile_expr
+        ev = lambda src: Evaluator(DictEnv({})).evaluate(compile_expr(src))  # noqa: E731
+        self.assertEqual(ev("fmt('{} of {} ({.1})', 3.6, 10, 2.04)"), "4 of 10 (2.0)")
+        self.assertEqual(ev("fmt('{}', None)"), "-")
+        for bad in ("fmt('{} {}', 1)", "fmt(3)", "fmt('{}', [1])"):
+            with self.assertRaises(ExprError, msg=bad):
+                ev(bad)
+        c = Calendar({"months": [{"name": "m", "days": 30}] * 12,
+                      "format": "{d_ord} day ({d_ordw}), {m_ordw} month, {y_ordw} year"})
+        self.assertEqual(c.display(c.day("0005-06-26")),
+                         "26th day (twenty-sixth), sixth month, fifth year")
+
+
 if __name__ == "__main__":
     unittest.main()

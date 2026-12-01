@@ -28,6 +28,7 @@ BUILTINS = frozenset([
     "sum", "count", "min", "max", "table", "catalog", "clamp", "if", "_if",
     "round", "floor", "ceil", "abs", "rank", "get",
     "today", "day", "all", "any", "has", "span_open", "select", "bor", "bits", "lowbit", "bmissing",
+    "fmt", "date",
 ])
 
 # Names that may never be a trait key's first segment, derived key, class,
@@ -230,6 +231,41 @@ def _bitmask(x, what):
     return int(x)
 
 
+MAX_TEXT = 500
+_FMT_RE = re.compile(r"\{(\.\d)?\}")
+
+
+def _text_of(v, places=None):
+    if v is None:
+        return "-"
+    if isinstance(v, bool):
+        return "yes" if v else "no"
+    if is_number(v):
+        if places:
+            return ("%%.%df" % places) % v
+        return str(int(round(v)))
+    if isinstance(v, str):
+        return v
+    raise ExprError("fmt() can't print a %s" % _typename(v))
+
+
+def fmt_text(template, args):
+    """``fmt("{} of {}", a, b)``: ``{}`` prints a number rounded to a whole number,
+    ``{.1}`` to one decimal; ``None`` prints ``-``. At most 500 characters."""
+    it = iter(args)
+
+    def one(m):
+        try:
+            v = next(it)
+        except StopIteration:
+            raise ExprError("fmt(): more {} than arguments")
+        return _text_of(v, int(m.group(1)[1:]) if m.group(1) else None)
+    out = _FMT_RE.sub(one, template)
+    if len(out) > MAX_TEXT:
+        raise ExprError("fmt(): text longer than %d characters" % MAX_TEXT)
+    return out
+
+
 def _finite(x):
     """Numbers must be finite and within MAX_MAGNITUDE (S4 non-finite → expr-error)."""
     if is_number(x):
@@ -267,6 +303,9 @@ class Env:
 
     def span_open(self, kind):
         raise ExprError("span_open() unavailable")
+
+    def date_text(self, n):
+        raise ExprError("date() unavailable")
 
 
 def lookup_table(tables, name, key):
@@ -555,6 +594,15 @@ class Evaluator:
         if name == "bmissing":
             need(2)
             return _bitmask(args[1], "bmissing()") & ~_bitmask(args[0], "bmissing()")
+        if name == "fmt":
+            if n < 1 or not isinstance(args[0], str):
+                raise ExprError("fmt() needs a template string")
+            return fmt_text(args[0], args[1:])
+        if name == "date":
+            need(1)
+            if isinstance(args[0], bool) or not is_number(args[0]):
+                raise ExprError("date() needs a day number")
+            return self.env.date_text(int(args[0]))
         if name == "select":
             need(2)
             xs, flags = _items(args[0], "select"), _items(args[1], "select")

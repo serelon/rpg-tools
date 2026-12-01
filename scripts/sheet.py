@@ -18,6 +18,7 @@ A character is resolved, not stored: a ledger of dated events
     sheet.py tick SHEET --id ID [--from D] --to D [--occur NAME@D[:k=v]] [--itinerary F]
                  [--checkpoint day|week|month|skip] [--dry-run] [--json]
     sheet.py undo SHEET --after D [--source S ...] [--dry-run]
+    sheet.py report SHEET [--inline] [--at D] [--since TICKID] [--thread TEXT ...]
     sheet.py history SHEET [KEY] [--at D] [--json]
     sheet.py diff SHEET --from D --to D [--player] [--json]
 
@@ -455,6 +456,23 @@ def _tick_text(a, t, rep, plans):
     return "\n".join(L)
 
 
+def cmd_report(a):
+    from sheetlib.report import render
+    sheet = load_sheet(a.sheet)
+    doc, res = resolve_full(sheet, at=a.at, view="gm")
+    since = None
+    if a.since:
+        path = os.path.join(sheet.dir, "history", "tick-%s.json" % a.since)
+        try:
+            with open(path, encoding="utf-8") as fh:
+                since = json_loads(fh.read()).get("events", [])
+        except (OSError, ValueError) as exc:
+            raise SheetError("--since %s: cannot read %s (%s)" % (a.since, rel(path), exc))
+    out(render(res, inline=a.inline, since=since, threads=a.thread or []))
+    emit_warnings(res.warnings, a.quiet)
+    return 0
+
+
 def cmd_undo(a):
     from sheetlib import undo
     sheet = load_sheet(a.sheet)
@@ -702,6 +720,14 @@ def build_parser():
     sp.add_argument("--dry-run", action="store_true")
     sp.add_argument("--json", action="store_true")
     sp.set_defaults(func=cmd_tick)
+
+    sp = base("report", "HTML status page declared by the pack's shape report block")
+    sp.add_argument("--inline", action="store_true",
+                    help="an HTML fragment for a chat widget host, not a whole page")
+    sp.add_argument("--at", type=date_arg)
+    sp.add_argument("--since", metavar="TICKID", help="add what that tick owed and did")
+    sp.add_argument("--thread", action="append", metavar="TEXT", help="an open thread to list")
+    sp.set_defaults(func=cmd_report)
 
     sp = base("undo", "remove events written after a date (rerolled turns), across the tree")
     sp.add_argument("--after", type=date_arg, required=True, metavar="D")

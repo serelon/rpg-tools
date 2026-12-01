@@ -48,7 +48,7 @@ A campaign can add a houserule file that `extends` the pack and patches a number
 - **Reserved** (never a trait's first segment, derived key, class, list or span name):
   `current target key id entry value index list span_years span_open span_note span_id
   mount mounts occ child` and the builtin names `sum count min max table catalog clamp if _if
-  round floor ceil abs rank get today day all any has span_open select bor bits`. `base`/`effective` (output fields) and `modifiers`/`tallies` (rules keys) are held
+  round floor ceil abs rank get today day all any has span_open select bor bits lowbit bmissing fmt date`. `base`/`effective` (output fields) and `modifiers`/`tallies` (rules keys) are held
   for a later modifier layer; a non-empty `modifiers`/`tallies` just produces a
   `reserved-unimplemented` notice.
 
@@ -264,7 +264,8 @@ not rewrite spent XP. The fold compares what was paid with what it would quote a
 
 **Lifecycle:** a retired trait touched again comes back fresh (from its default), keeping
 its old provenance; `gain` of a retired entry id revives it with only the new entry; `gain`
-of a live id, `edit`/`retire` of something missing, reusing a span id, ending a closed
+of a live id with exactly the same entry is a silent no-op (a rerolled turn writing it
+again); `gain` of a live id with a different entry, `edit`/`retire` of something missing, reusing a span id, ending a closed
 span or ending a span with the wrong KIND are `invalid-event` (effect skipped). A trait
 brought back (or into being) by an anchor alone is fresh too, and is `gm_only` if every
 anchor that lifted it sits in a `gm_only` event. `gm_only` from the TraitDef, trait meta or
@@ -303,8 +304,12 @@ declare its own in the manifest or the pack's rules:
              "epoch": "2389-03-14", "format": "L+{epoch_days}d"}
 ```
 
-Custom calendars have no leap years. `format` is for display (tick reports): tokens `{y}
-{m} {d} {month} {epoch_days}`. Dates in the ledger stay partial ISO either way.
+Custom calendars have no leap years. `format` is for display (tick reports, `date()`,
+`report`): tokens `{y} {m} {d} {month} {epoch_days}`, plus ordinals `{d_ord}` (26th) and
+in words `{d_ordw}` (twenty-sixth), `{m_ordw}` (sixth), `{y_ordw}` (fifth): so
+`"{d_ord} day, {m_ordw} month, {y_ordw} year"` reads "26th day, sixth month, fifth year".
+Dates in the ledger stay partial ISO either way. `today()` and `day()` are absolute day
+numbers; the epoch only moves `{epoch_days}` (days since launch: `today() - day(EPOCH)`).
 
 ## Expressions
 
@@ -344,6 +349,10 @@ gives the position.
 | `select(xs, flags)` | the items of `xs` whose matching flag is truthy: `sum(select(list.gear[*].w, list.gear[*].big))` is a filtered sum |
 | `bor(xs)` | bitwise OR of non-negative whole numbers in a list or object's values; `None` skipped (an entry without the field projects as `None`); empty → 0. For bitmasks: `bor(select(list.crew[*].pieces, list.crew[*].on_duty))` pools what a group covers |
 | `bits(n)` | number of set bits in a non-negative whole number (`bits(254)` = 7) |
+| `lowbit(x)` | the lowest set bit as a value (`lowbit(12)` = 4; 0 → 0) |
+| `bmissing(mask, full)` | the bits of `full` not in `mask`; with `lowbit`, "the lowest missing piece": `lowbit(bmissing(entry.sealer, 255))` |
+| `fmt(template, a, b, …)` | text: each `{}` prints the next value rounded to a whole number, `{.1}` to one decimal; `None` → `-`, booleans → yes/no; at most 500 characters |
+| `date(n)` | a day number shown through the calendar's `format` |
 | `today()` | day number of the resolve date (the end of `--at`, else the latest event; during a tick, the day being simulated) |
 | `day(date)` | day number of a date string: `today() - day(entry.laid)` is an age in days |
 | `has(list, id)` | the entry is live (`has('tech', 'wheel')`: an unlock) |
@@ -551,9 +560,25 @@ burning. Three rules:
 
 - A **transition** fires on the day an entry field (default `progress`) crosses its `at`.
   Its effects are written as their own event dated that day; `{field}` in any string is the
-  entry's field, `by_expr`/`to_expr` are expressions (local `entry`). Its `roll` is owed.
+  entry's field (computed list fields included) and `{_date}` the day's date;
+  `by_expr`/`to_expr` are expressions (local `entry`). Its `roll` is owed. Effects may
+  `gain` rows (`"id": "farm-{n}"` with a counter field the same transition bumps via
+  `{"edit": "list.projects", "id": "{id}", "by": {"n": 1, "progress": -40}}`); after a reset
+  it fires again the next time the field crosses `at`.
+- **Guarded transitions:** `"when": EXPR` gates the firing. While it is false the field is
+  held at `at` and the row carries `held_<transition>: true` (so it survives tick
+  boundaries); `"blocked": TEXT` is owed once per blocked spell; it fires on the first day
+  the guard opens.
 - A **roll** is owed on each day its `when` turns true (not again while it stays true);
-  `scope: "list:NAME"` checks each entry.
+  `scope: "list:NAME"` checks each entry. What counts as "already true" is read at the end
+  of the day before the tick, and a row that first appears with its condition already true
+  is not a change (a long-grown brood gained mid-ledger doesn't owe "emerged").
+- **Stops:** `"stop": true` on a roll or a transition (its roll or blocked text) ends the
+  tick at the end of that day, for the whole tree. The end event records `stopped` and the
+  `requested` end; occurrences after the stop aren't fired and are reported. Decide, write
+  the decision dated the **next** day (an event dated the stop day lands inside the ticked
+  day), then tick again: it resumes the day after. `--no-stop` runs through (stops are
+  still listed as owed).
 - An **occurrence** is an impulse inside time (a jump, a laying): its flows run once on its
   day, before the day's ordinary flows, with its parameters as `occ`. Occurrences fire on
   the ticked (top) sheet and may write down into children.
@@ -585,7 +610,60 @@ sheet.py tick fleet --id voyage1 --to 2853-03-02 \
 - Tick events are flows, not purchases: they never trigger `no-cost`/`cost-mismatch`, even
   when a stock is the pack's currency. `--dry-run` reports without writing; `--json` for tools.
 - The report lists stocks, flows that ran short, overflow, provider hours, transitions and
-  rolls owed.
+  rolls owed (and why it stopped, if it did).
+
+### Rerolls and undo
+
+A rerolled turn leaves the discarded turn's writes on disk. Three tools:
+
+- A repeated identical `gain` is a no-op (other effects in the same event, such as an `add`,
+  still apply twice, so this alone doesn't make a replayed event clean).
+- `tick --resume`: if `tick-ID` already exists, it prints what that tick wrote (range,
+  stop, transitions, rolls owed) and exits 0 instead of refusing. Without it, the refusal
+  names the date the tick ran through.
+- `sheet.py undo SHEET --after D [--source S ...] [--dry-run]` removes, over the sheet and
+  every sheet ever mounted under it, the named sources' events dated after D (an event's
+  date counts from the start of its period) and every tick file whose tick started after D.
+  A tick that started on or before D and ran past it is a conflict: nothing is removed
+  anywhere (undo to before its start). Every removed event is printed in full, so the
+  transcript is the backup. This is the deliberate exception to "writers only append".
+
+### Report
+
+`sheet.py report SHEET [--inline] [--at D] [--since TICKID] [--thread TEXT ...]` renders a
+status page whose content the pack declares in its shape:
+
+```json
+"report": {
+  "summary": "fmt('{} grown, margin {}', adults, margin)",     // hidden h2 for screen readers
+  "header":  "fmt('{} · {}', hive_stage, date(today()))",
+  "cards":   [{"label": "Food margin", "value": "margin", "sub": "fmt('{} · {}', capacity, load)",
+               "tone": "if(margin >= 0, 'success', 'danger')"}],
+  "meters":  [{"label": "Food", "value": "load", "max": "capacity * 1.3", "color": "#1baf7a",
+               "text": "fmt('load {}', load)",
+               "marks": [{"at": "capacity", "label": "'now'", "tone": "'success'"},
+                         {"at": "projected", "label": "'in 60 days'", "style": "dashed"}]}],
+  "columns": [{"title": "Coming out", "icon": "butterfly", "list": "cohorts",
+               "where": "entry.stage != 'adult'", "order": "entry.due", "limit": 6,
+               "text": "fmt('{} {}', entry.id, entry.stage)", "badge": "entry.caste"},
+              {"title": "Owed and watching", "icon": "bell", "owed": true}],
+  "since": true,
+  "buttons": [{"label": "Show the full census", "prompt": "Show the full census"}]}
+```
+
+- Every slot except `label`/`title`/`icon`/`color`/`limit`/`style`/`prompt` is an
+  expression (a literal text needs quotes: `"'now'"`). A card or meter whose value is
+  `null` is left out; tones are `success warning danger accent`; a column shows `limit`
+  rows (default 6) and "and N more".
+- The `owed` column lists the `--since` tick's rolls owed (amber "roll"), the pack's
+  sheet-wide rolls whose `when` is true right now (red "bell"), and `--thread` texts
+  (accent "thread"). `since: true` adds that tick's rolls owed grouped by roll, and its
+  transitions.
+- `--inline` writes an HTML **fragment** for a chat widget host: it uses the host's CSS
+  variables (`--text-*`, `--bg-*`, `--border`, `--radius`), a transparent background,
+  Tabler outline icons, flat styling, inline styles, no scripts; buttons call the host's
+  `sendPrompt()`. Without `--inline` it writes a whole page with default colours. Every
+  value is HTML-escaped. The content is the pack's: the engine knows nothing of hives.
 - `shortcut:` the simulation folds without anchors, and steps every day (a 300-day skip over
   40 cohorts and 15 providers takes well under a second).
 
@@ -598,10 +676,13 @@ error. Dates on the command line must match the date format — prose exits 2.
 
 ```bash
 sheet.py resolve SHEET [--at D] [--gm|--player] [--provenance on|off] [--compact]
+                 [--summary] [--section NAME ...]   # short text view; only some parts
 sheet.py export SHEET [--at D] [--provenance on|off] [--key NAME]   # JS: DATA.sheet = {...};
 sheet.py validate SHEET [--at D] [--strict] [--ticks] [--json]   # --ticks: replay ticks, tick-drift
 sheet.py tick SHEET --id ID [--from D] --to D [--occur NAME@D[:k=v,...]] [--itinerary F]
-              [--checkpoint day|week|month|skip] [--dry-run] [--json]
+              [--checkpoint day|week|month|skip] [--resume] [--no-stop] [--dry-run] [--json]
+sheet.py undo SHEET --after D [--source S ...] [--dry-run]
+sheet.py report SHEET [--inline] [--at D] [--since TICKID] [--thread TEXT ...]
 sheet.py quote SHEET KEY [--by N] [--at D] [--json]    # bond.strength 2→4: 3 + 4 = 7 training
 sheet.py history SHEET [KEY] [--at D] [--json]         # date  ref  when  effects
 sheet.py diff SHEET --from D --to D [--player] [--json]
