@@ -574,11 +574,12 @@ def summary(doc):
     for g in doc.get("groups") or []:
         for s in g.get("sections", []):
             head = "%s / %s:" % (g.get("name") or g["id"], s.get("name") or s["id"])
-            if s.get("kind") == "fields" and not (doc.get("values") or doc.get("derived")):
-                # (a whole doc already lists these under values/derived)
-                L.append(head)
-                L.extend("  %s %s" % (f.get("key"), _short(f.get("value")))
-                         for f in s.get("fields", []))
+            shown = set(doc.get("values") or {}) | set(doc.get("derived") or {})
+            rest = [f for f in s.get("fields", []) if f.get("key") not in shown]
+            if s.get("kind") == "fields":
+                if rest:  # (fields already printed under values/derived aren't repeated)
+                    L.append(head)
+                    L.extend("  %s %s" % (f.get("key"), _short(f.get("value"))) for f in rest)
             elif s.get("kind") == "list" and s.get("list") not in (doc.get("lists") or {}):
                 L.append("%s (%s)" % (head[:-1], s.get("count")))
                 for e in s.get("entries", []):

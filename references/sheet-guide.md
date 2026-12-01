@@ -563,11 +563,14 @@ burning. Three rules:
   "burn": {"consume": {"exotic": "occ.hulls * 5"}, "produce": {"mount.ship.journey.strain": "occ.distance"}}}}}
 ```
 
-- A **transition** fires on the day an entry field (default `progress`) crosses its `at`:
-  below it at the end of the day before (field and `at` as they were then), at or past it
-  now. So a ledger edit that jumps the field past `at`, or moves `at` under the field,
-  crosses too. Thresholds compare to 1e-6, the precision tick files store fractions at, so
-  a tick split at a stop crosses on the same day as one unbroken run.
+- A **transition** fires on the day an entry field (default `progress`; a stored field, not
+  a computed list field) crosses its `at`: below it at the end of the day before (field
+  and `at` as they were then) or at dawn, at or past it now, on a row the day's flows
+  moved (or a held one). So a ledger edit that jumps a worked field past `at`, or moves
+  `at` under it, crosses too; a hand edit on a row no flow works (`"status": "done",
+  "progress": 40`) is the GM's own resolution and fires nothing. Thresholds compare to
+  1e-6, the precision tick files store fractions at, so a tick split at a stop crosses on
+  the same day as one unbroken run. A row retired and gained again is a new row.
   Its effects are written as their own event dated that day; `{field}` in any string is the
   entry's field (computed list fields included) and `{_date}` the day's date;
   `by_expr`/`to_expr` are expressions (local `entry`). Its `roll` is owed. Effects may
@@ -644,7 +647,9 @@ A rerolled turn leaves the discarded turn's writes on disk. Three tools:
   ran it; undo from there so the whole tick goes); a mounted sheet that fails to load; a
   history file the loader had to skip (unreadable JSON). A `--source` no sheet in the tree
   has is an error, and so is a `tick-...` one (ticks go by `--after` alone). `tick` likewise
-  refuses while any history file in the tree is unreadable. The plan, with every removed event in
+  refuses while any history file in the tree is unreadable, and a tree tick refuses while
+  a mounted sheet has ticked on its own past the sheet it runs from (it would skip that
+  sheet's days). The plan, with every removed event in
   full, is printed **before** anything is removed, so the transcript is the backup; files
   are staged first, so a failure while staging changes nothing. This is the deliberate
   exception to "writers only append". Ticks written before ticks recorded their root

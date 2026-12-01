@@ -287,7 +287,7 @@ def cmd_event(a):
         if a.file == "-":
             text = sys.stdin.buffer.read().decode("utf-8")
         else:
-            with open(a.file, encoding="utf-8") as fh:
+            with open(a.file, encoding="utf-8-sig") as fh:
                 text = fh.read()
         data = json_loads(text)
     except (OSError, ValueError) as exc:
@@ -332,7 +332,7 @@ def _occurrences(a):
     occ = [parse_occur(x) for x in a.occur or []]
     if a.itinerary:
         try:
-            with open(a.itinerary, encoding="utf-8") as fh:
+            with open(a.itinerary, encoding="utf-8-sig") as fh:
                 data = json_loads(fh.read())
         except (OSError, ValueError) as exc:
             raise SheetError("cannot read itinerary %s: %s" % (a.itinerary, exc))
@@ -355,7 +355,7 @@ def _occurrences(a):
 
 def _tick_events(path, what):
     try:
-        with open(path, encoding="utf-8") as fh:
+        with open(path, encoding="utf-8-sig") as fh:
             data = json_loads(fh.read())
     except (OSError, ValueError) as exc:
         raise SheetError("%s: cannot read %s (%s)" % (what, rel(path), exc))

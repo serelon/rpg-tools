@@ -140,9 +140,9 @@ def load_art(report, shape_files):
                     break
             path = os.path.normpath(os.path.join(base or ".", val))
             try:
-                with open(path, encoding="utf-8") as fh:
+                with open(path, encoding="utf-8-sig") as fh:
                     text = fh.read(artlib.MAX_BYTES + 1)
-            except OSError as exc:
+            except (OSError, ValueError) as exc:  # missing, or not UTF-8
                 raise SheetError("%s: cannot read %s (%s)" % (site, path, exc))
         roots[name] = artlib.sanitise(text, site)
     report["art_roots"] = roots
@@ -289,7 +289,7 @@ def render(res, inline=True, since=None, threads=()):
             # (the marks still draw, over the art, at the same share of its width)
             parts.append('<div style="margin:4px 0 %spx"><div style="font-size:13px;'
                          'color:var(--text-secondary);margin-bottom:4px">%s%s</div>'
-                         '<div style="position:relative">%s%s</div></div>'
+                         '<div style="position:relative;display:inline-block;line-height:0">%s%s</div></div>'
                          % (30 if labelled else 12, esc(m["label"]),
                             (" · " + esc(text)) if text not in (None, "") else "",
                             c.art(m["art"], {"value": v, "max": mx, "pct": pct(v)},

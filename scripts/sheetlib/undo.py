@@ -132,7 +132,7 @@ def apply_plan(p):
     staged = []
     try:
         for f in p["events"]:
-            with open(f["path"], encoding="utf-8") as fh:
+            with open(f["path"], encoding="utf-8-sig") as fh:
                 data = json_load(fh)
             data["events"] = f["keep"]
             tmp = f["path"] + ".undo-tmp"

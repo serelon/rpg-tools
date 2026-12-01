@@ -52,7 +52,7 @@ def json_load(fh):
 
 def read_json(path, what="file"):
     try:
-        with open(path, encoding="utf-8") as fh:
+        with open(path, encoding="utf-8-sig") as fh:
             return json_load(fh)
     except FileNotFoundError:
         raise SheetError("missing %s: %s" % (what, path))
