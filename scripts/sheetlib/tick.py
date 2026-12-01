@@ -654,8 +654,11 @@ class Tick:
                 keyed = []
                 for n, t in enumerate(ts):
                     at0 = sim.ev(t["at"], {"entry": base}, "transitions.%s.%s.at" % (lname, t["id"]))
-                    keyed.append((at0 if is_number(at0) else float("inf"), n, t))
-                ts = [t for _, _, t in sorted(keyed, key=lambda k: (k[0], k[1]))]
+                    # ties: unguarded first, so a hold never blocks (or owes) on a value an
+                    # equal-threshold sibling consumes the same day
+                    keyed.append((at0 if is_number(at0) else float("inf"),
+                                  1 if t.get("when") is not None else 0, n, t))
+                ts = [k[3] for k in sorted(keyed, key=lambda k: k[:3])]
             for t in ts:
                 if guarded:
                     if e.retired:

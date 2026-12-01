@@ -571,8 +571,8 @@ burning. Three rules:
   or when the field drops back below `at`); it fires on the first day the guard opens.
   When any transition on a field has a guard, that field's transitions run lowest `at`
   first, each reading the live value, so a hold (or a fired reset) is what the next one
-  sees, whatever their declaration order. Fields without guards keep declaration order
-  and one reading per day.
+  sees, whatever their declaration order; at an equal `at`, unguarded transitions go first.
+  Fields without guards keep declaration order and one reading per day.
 - A **roll** is owed on each day its `when` turns true (not again while it stays true);
   `scope: "list:NAME"` checks each entry. What counts as "already true" is read at the end
   of the day before the tick; a row new on a day (a ledger gain) is read before that day's
@@ -694,7 +694,9 @@ clipPath mask pattern symbol use marker`); `script`, `foreignObject`, `image`, `
 and anything else are dropped; `on*` attributes and foreign-namespace attributes go; `href`
 survives only as `#id`. Values are allowlisted too: the only functions a value may call are
 `url rgb rgba hsl hsla translate rotate scale matrix skewX skewY`, `url()` only to `#id`
-(quoted or not), and nothing with a backslash (CSS escapes), `@` or `javascript:`; `style`
+(quoted or not), and nothing with a backslash (CSS escapes), `@`, `javascript:` or
+whitespace CSS doesn't recognise (U+00A0 and the like); `id`/`href`/`style` in any other
+case (`ID=`) are dropped; `style`
 keeps only allowlisted properties (`fill stroke stroke-width opacity stop-color font-size
 display marker-start/mid/end overflow baseline-shift mix-blend-mode mask-type …`) with
 such values. Only elements in the SVG namespace (or none) count; the root must be `<svg>`;

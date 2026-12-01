@@ -42,8 +42,9 @@ STYLE_PROPS = {"fill", "fill-opacity", "fill-rule", "stroke", "stroke-width", "s
                "marker-mid", "marker-end", "overflow", "baseline-shift", "mix-blend-mode",
                "mask-type", "word-spacing", "text-decoration"}
 _FUNC = re.compile(r"(?<![A-Za-z-])([A-Za-z-]*)\s*\(")  # each identifier scanned once
-_URL = re.compile(r"url\(\s*(['\"]?)#[A-Za-z_][\w.-]*\1\s*\)", re.I)
-_REF = re.compile(r"url\(\s*(['\"]?)#([A-Za-z_][\w.-]*)\1\s*\)", re.I)
+_WS = "[ \\t\\n\\r\\f]*"  # CSS whitespace only (Python's \\s also matches U+00A0 and friends)
+_URL = re.compile(r"url\(" + _WS + r"(['\"]?)#[A-Za-z_][\w.-]*\1" + _WS + r"\)", re.I | re.A)
+_REF = re.compile(r"url\(" + _WS + r"(['\"]?)#([A-Za-z_][\w.-]*)\1" + _WS + r"\)", re.I | re.A)
 
 
 def safe_value(v):
@@ -52,6 +53,8 @@ def safe_value(v):
     # allowlist refuses; no substring checks, so an id like "expression-glow" is fine)
     if "\\" in v or "@" in v or re.search(r"javascript:", v, re.I):
         return False
+    if any(c.isspace() and c not in " \t\n\r\f" for c in v):
+        return False  # non-CSS whitespace: CSS and Python disagree on where url() starts
     for m in _FUNC.finditer(v):
         if m.group(1).lower() not in FUNCS:
             return False
@@ -125,9 +128,12 @@ def _clean(el):
 
 def _check_attr(el, k, v):
     """Keep, rewrite (style) or drop one attribute."""
-    name = _local(k).lower()
+    local = _local(k)
+    name = local.lower()
     if name.startswith("on") or (k.startswith("{") and not k.startswith("{%s}" % XLINK)):
         del el.attrib[k]  # event handlers; foreign namespaces (xml:base, ev:...)
+    elif name in ("id", "href", "style") and local != name:
+        del el.attrib[k]  # ID=/HREF=: HTML lowercases names, which would skip the id prefix
     elif name == "href":
         if not re.fullmatch(r"#[A-Za-z_][\w.-]*", v):
             del el.attrib[k]

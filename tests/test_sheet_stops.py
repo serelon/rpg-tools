@@ -575,6 +575,50 @@ class TestReviewRound3(TickCase):
         self.assertEqual(doc["values"]["a"], 1)
 
 
+class TestReviewRound4(TickCase):
+    """One test per finding the fourth adversarial round confirmed."""
+
+    def test_non_css_whitespace_in_url_is_refused(self):
+        from sheetlib import art
+        root = art.sanitise('<svg xmlns="http://www.w3.org/2000/svg">'
+                            '<rect fill="url(\u00a0#nbsp)"/><rect style="fill:url(\u3000#i)"/>'
+                            '<rect fill="{t}"/><rect fill="url( #ok)"/></svg>', "t")
+        out = art.render(root, "p", {"t": "url(\u0085#nel)"})
+        self.assertNotIn("nbsp", out)
+        self.assertNotIn("#i", out)
+        self.assertNotIn("nel", out)
+        self.assertIn('fill="url( #ok)"', out)  # plain spaces are CSS whitespace: fine
+
+    def test_uppercase_id_and_href_are_dropped(self):
+        from sheetlib import art
+        root = art.sanitise('<svg xmlns="http://www.w3.org/2000/svg" '
+                            'xmlns:xlink="http://www.w3.org/1999/xlink"><g ID="shared" id="mine"/>'
+                            '<use HREF="#shared"/><use xlink:HREF="#shared"/><g ID="{t}"/></svg>', "t")
+        out = art.render(root, "p", {"t": "hostid"})
+        self.assertNotIn("shared", out)
+        self.assertNotIn("hostid", out)
+        self.assertIn('id="p-mine"', out)
+
+    def test_equal_thresholds_ignore_declaration_order(self):
+        ts = {"G": {"at": 40, "when": "gate >= 1", "blocked": "no gate", "stop": True,
+                    "effects": [{"add": "a", "by": 1}]},
+              "U": {"at": 40, "roll": "harvest",
+                    "effects": [{"add": "b", "by": 1},
+                                {"edit": "list.p", "id": "{id}", "by": {"progress": -40}}]}}
+        results = []
+        for n, order in enumerate((["G", "U"], ["U", "G"])):
+            self.pack({"traits": {"gate": num(), "a": num(), "b": num()}, "lists": {"p": {}},
+                       "flows": {"dig": {"for_each": "p", "produce": {"entry.progress": 10}}},
+                       "transitions": {"p": {k: ts[k] for k in order}}})
+            v = self.sheet("v%d" % n, start({"gain": "list.p", "id": "d", "entry": {"progress": 0}}))
+            t, rep = self.tick(v, "t1", "1200-01-10", start="1200-01-01")
+            _, doc, _ = self.values(v)
+            results.append((t.cal.date(t.end), [o["roll"] for o in rep.owed],
+                            doc["lists"]["p"][0]["fields"]))
+        self.assertEqual(results[0], results[1])
+        self.assertEqual(results[0][0], "1200-01-10")  # no blocked stop: nothing is held
+
+
 class TestReviewRegressions(TickCase):
     """One test per finding the adversarial review confirmed."""
 
