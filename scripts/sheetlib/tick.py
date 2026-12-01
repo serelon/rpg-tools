@@ -644,9 +644,23 @@ class Tick:
             if e is None or e.retired:
                 continue
             after = e.data.get(field)  # read once, as stored ticks were made (replay stays equal)
-            for t in sim.rules.transitions[lname]:
-                if t["field"] != field:
-                    continue
+            ts = [t for t in sim.rules.transitions[lname] if t["field"] == field]
+            guarded = any(t.get("when") is not None for t in ts)
+            if guarded:
+                # with guards the order matters: lowest threshold first, each reading the
+                # live value, so a hold (or a fired reset) is what the next one sees
+                base = next((dict(r) for r in sim.env.list_view().get(lname, [])
+                             if r["id"] == eid), dict(e.data))
+                keyed = []
+                for n, t in enumerate(ts):
+                    at0 = sim.ev(t["at"], {"entry": base}, "transitions.%s.%s.at" % (lname, t["id"]))
+                    keyed.append((at0 if is_number(at0) else float("inf"), n, t))
+                ts = [t for _, _, t in sorted(keyed, key=lambda k: (k[0], k[1]))]
+            for t in ts:
+                if guarded:
+                    if e.retired:
+                        break
+                    after = e.data.get(field)
                 hk = "held_%s" % t["id"]
                 held = bool(e.data.get(hk))
                 # the list-view row: stored fields plus computed list fields

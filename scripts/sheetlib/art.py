@@ -38,15 +38,19 @@ STYLE_PROPS = {"fill", "fill-opacity", "fill-rule", "stroke", "stroke-width", "s
                "stroke-miterlimit", "opacity", "stop-color", "stop-opacity", "clip-path",
                "clip-rule", "mask", "font-size", "font-family", "font-weight", "font-style",
                "text-anchor", "dominant-baseline", "letter-spacing", "visibility",
-               "paint-order", "vector-effect", "color"}
-_FUNC = re.compile(r"([A-Za-z-]*)\s*\(")
+               "paint-order", "vector-effect", "color", "display", "marker-start",
+               "marker-mid", "marker-end", "overflow", "baseline-shift", "mix-blend-mode",
+               "mask-type", "word-spacing", "text-decoration"}
+_FUNC = re.compile(r"(?<![A-Za-z-])([A-Za-z-]*)\s*\(")  # each identifier scanned once
 _URL = re.compile(r"url\(\s*(['\"]?)#[A-Za-z_][\w.-]*\1\s*\)", re.I)
 _REF = re.compile(r"url\(\s*(['\"]?)#([A-Za-z_][\w.-]*)\1\s*\)", re.I)
 
 
 def safe_value(v):
     """True when an attribute value can't fetch, run or escape anything."""
-    if "\\" in v or "@" in v or re.search(r"javascript:|expression|-moz-binding|behavior", v, re.I):
+    # (expression(), behavior: url() and -moz-binding: url() all need a function this
+    # allowlist refuses; no substring checks, so an id like "expression-glow" is fine)
+    if "\\" in v or "@" in v or re.search(r"javascript:", v, re.I):
         return False
     for m in _FUNC.finditer(v):
         if m.group(1).lower() not in FUNCS:
@@ -85,8 +89,8 @@ def sanitise(text, site):
         root = ET.fromstring(text)
     except ET.ParseError as exc:
         raise SheetError("%s: art is not well-formed SVG (%s)" % (site, exc))
-    if _local(root.tag) != "svg":
-        raise SheetError("%s: art must have an <svg> root" % site)
+    if root.tag not in ("svg", "{%s}svg" % SVG):
+        raise SheetError("%s: art must have an <svg> root in the SVG namespace" % site)
     stack = [(root, 1)]
     while stack:  # depth check without recursion (everything after this recurses)
         el, d = stack.pop()
@@ -97,9 +101,21 @@ def sanitise(text, site):
     return root
 
 
+def _svg_tag(tag):
+    """The local name of an element in the SVG namespace (or none), else None."""
+    if not isinstance(tag, str):
+        return None
+    if tag.startswith("{"):
+        return tag[len(SVG) + 2:] if tag.startswith("{%s}" % SVG) else None
+    return tag
+
+
 def _clean(el):
+    if _svg_tag(el.tag) in ("title", "desc"):
+        for child in list(el):  # text only: no markup inside, nothing for HTML to reparse
+            el.remove(child)
     for child in list(el):
-        if not isinstance(child.tag, str) or _local(child.tag) not in ALLOWED:
+        if _svg_tag(child.tag) not in ALLOWED:
             el.remove(child)
         else:
             _clean(child)
@@ -158,7 +174,8 @@ def render(root, prefix, vars_=None, width=None, height=None):
     if height is not None:
         el.set("height", str(height))
     el.set("aria-hidden", "true")
-    return ET.tostring(el, encoding="unicode")
+    # never self-closed: an HTML parser ignores "/>" on <title/> and would read on as text
+    return ET.tostring(el, encoding="unicode", short_empty_elements=False)
 
 
 def _fmt(v):

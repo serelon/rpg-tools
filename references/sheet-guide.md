@@ -569,6 +569,10 @@ burning. Three rules:
   held at `at` and the row carries `held_<transition>: true` (so it survives tick
   boundaries); `"blocked": TEXT` is owed once per blocked spell (a spell ends when it fires
   or when the field drops back below `at`); it fires on the first day the guard opens.
+  When any transition on a field has a guard, that field's transitions run lowest `at`
+  first, each reading the live value, so a hold (or a fired reset) is what the next one
+  sees, whatever their declaration order. Fields without guards keep declaration order
+  and one reading per day.
 - A **roll** is owed on each day its `when` turns true (not again while it stays true);
   `scope: "list:NAME"` checks each entry. What counts as "already true" is read at the end
   of the day before the tick; a row new on a day (a ledger gain) is read before that day's
@@ -692,7 +696,10 @@ survives only as `#id`. Values are allowlisted too: the only functions a value m
 `url rgb rgba hsl hsla translate rotate scale matrix skewX skewY`, `url()` only to `#id`
 (quoted or not), and nothing with a backslash (CSS escapes), `@` or `javascript:`; `style`
 keeps only allowlisted properties (`fill stroke stroke-width opacity stop-color font-size
-…`) with such values. The same check runs again after vars are filled in, so ledger text
+display marker-start/mid/end overflow baseline-shift mix-blend-mode mask-type …`) with
+such values. Only elements in the SVG namespace (or none) count; the root must be `<svg>`;
+`title`/`desc` keep text only; output is never self-closed (an HTML parser would read on
+past a `<title/>`). The same check runs again after vars are filled in, so ledger text
 can't smuggle a URL. A DOCTYPE or ENTITY is refused, and art nested deeper than 64 levels
 is a load error. Ids get a random prefix per render and per use (references follow), so
 two inline reports on one page, even of the same sheet, never collide.

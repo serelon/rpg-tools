@@ -499,6 +499,82 @@ class TestReviewRound2(TickCase):
         self.assertNotIn("Traceback", err)
 
 
+class TestReviewRound3(TickCase):
+    """One test per finding the third adversarial round confirmed."""
+    art_report = TestReviewRound2.art_report
+
+    def test_no_self_closed_title_and_svg_namespace_only(self):
+        from sheetlib import art
+        root = art.sanitise('<svg xmlns="http://www.w3.org/2000/svg"><desc><title/></desc>'
+                            '<title/><rect/></svg>', "t")
+        out = art.render(root, "p")
+        self.assertNotIn("/>", out)
+        self.assertIn("<desc></desc>", out)  # title/desc are text only
+        for bad in ('<h:svg xmlns:h="http://www.w3.org/1999/xhtml"><rect/></h:svg>',
+                    '<svg xmlns="http://www.w3.org/1999/xhtml"/>'):
+            with self.assertRaises(SheetError):
+                art.sanitise(bad, "t")
+        root = art.sanitise('<svg xmlns="http://www.w3.org/2000/svg" xmlns:h="http://www.w3.org/1999/xhtml">'
+                            '<h:title/><rect/></svg>', "t")
+        self.assertNotIn("title", art.render(root, "p"))
+
+    def test_long_values_are_linear(self):
+        import time
+        from sheetlib import art
+        t0 = time.time()
+        art.sanitise('<svg xmlns="http://www.w3.org/2000/svg"><rect fill="%s"/></svg>'
+                     % ("a" * 200000), "t")
+        self.assertLess(time.time() - t0, 2)
+
+    def test_inkscape_layers_markers_and_expression_ids_survive(self):
+        from sheetlib import art
+        svg = ('<svg xmlns="http://www.w3.org/2000/svg"><defs>'
+               '<marker id="arrow" style="overflow:visible"><path d="M0 0L4 2"/></marker>'
+               '<radialGradient id="expression-glow"><stop offset="0"/></radialGradient></defs>'
+               '<g style="display:none"><rect width="10" height="10"/></g>'
+               '<path d="M0 0H9" style="stroke:#000;marker-end:url(#arrow)"/>'
+               '<text>x<tspan style="baseline-shift:super">2</tspan></text>'
+               '<circle r="3" fill="url(#expression-glow)"/></svg>')
+        out = art.render(art.sanitise(svg, "t"), "p")
+        for keep in ('style="display:none"', "marker-end:url(#p-arrow)",
+                     'style="overflow:visible"', "baseline-shift:super",
+                     'id="p-expression-glow"', 'fill="url(#p-expression-glow)"'):
+            self.assertIn(keep, out, keep)
+
+    def held_pack(self, order):
+        ts = {"cut": {"at": 40, "when": "black >= 300", "blocked": "no black",
+                      "effects": [{"add": "black", "by": -300}]},
+              "bigcut": {"at": 45, "effects": [{"add": "big", "by": 1}]}}
+        self.pack({"traits": {"black": num(), "big": num()}, "lists": {"p": {}},
+                   "flows": {"dig": {"for_each": "p", "produce": {"entry.progress": 25}}},
+                   "transitions": {"p": {k: ts[k] for k in order}}})
+
+    def test_hold_reaches_transitions_declared_before_it(self):
+        self.held_pack(["bigcut", "cut"])
+        v = self.sheet("v", start({"gain": "list.p", "id": "d", "entry": {"progress": 0}}))
+        t, rep = self.tick(v, "t1", "1200-01-04", start="1200-01-01")
+        self.assertEqual(rep.transitions, [])
+        self.assertEqual(self.values(v)[0].get("big", 0), 0)
+
+    def test_two_held_transitions_one_opens(self):
+        self.pack({"traits": {"gate": num(), "a": num(), "b": num()}, "lists": {"p": {}},
+                   "flows": {"dig": {"for_each": "p", "produce": {"entry.progress": 25}}},
+                   "transitions": {"p": {
+                       "A": {"at": 40, "when": "gate >= 1", "effects": [
+                           {"add": "a", "by": 1},
+                           {"edit": "list.p", "id": "{id}", "by": {"progress": -40}}]},
+                       "B": {"at": 45, "when": "gate >= 5", "effects": [{"add": "b", "by": 1}]}}}})
+        v = self.sheet("v", start({"gain": "list.p", "id": "d", "entry": {"progress": 0}}) + [
+            {"date": "1200-01-05", "effects": [{"set": "gate", "to": 1}]}])
+        t = Tick(load_sheet(v), "t1", "1200-01-05", start="1200-01-01", stops=False)
+        t.run()
+        t.write()
+        _, doc, _ = self.values(v)
+        f = doc["lists"]["p"][0]["fields"]
+        self.assertEqual((f["progress"], f.get("held_A"), f.get("held_B")), (25, False, None))
+        self.assertEqual(doc["values"]["a"], 1)
+
+
 class TestReviewRegressions(TickCase):
     """One test per finding the adversarial review confirmed."""
 
