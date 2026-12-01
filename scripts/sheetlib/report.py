@@ -18,16 +18,20 @@ accent (anything else is plain). ``--inline`` gives an HTML fragment for a chat 
 host (its CSS variables, no document wrapper); without it, a whole page with defaults.
 Every value is HTML-escaped.
 """
+import hashlib
 import html
 import json
+import os
 
+from . import art as artlib
 from .expr import SheetError, compile_slot, is_number, normalise
 
 TONES = ("success", "warning", "danger", "accent")
-_CARD = ("label", "value", "sub", "tone")
-_METER = ("label", "value", "max", "color", "text", "marks")
+_CARD = ("label", "value", "sub", "tone", "art")
+_METER = ("label", "value", "max", "color", "text", "marks", "art")
 _MARK = ("at", "label", "tone", "style")
-_COLUMN = ("title", "icon", "list", "where", "order", "limit", "text", "badge", "tone", "owed")
+_COLUMN = ("title", "icon", "list", "where", "order", "limit", "text", "badge", "tone", "owed",
+           "art")
 
 
 def _keys(d, allowed, site):
@@ -41,15 +45,22 @@ def _keys(d, allowed, site):
 def compile_report(r, model):
     """Validate + compile ``shape.report`` (fatal on bad input, like the rest of a pack)."""
     site = "shape.report"
-    _keys(r, ("summary", "header", "cards", "meters", "columns", "since", "buttons"), site)
-    out = {"summary": compile_slot(r.get("summary"), site + ".summary"),
+    _keys(r, ("summary", "header", "cards", "meters", "columns", "since", "buttons", "art",
+              "banner", "divider"), site)
+    names = r.get("art") or {}
+    if not isinstance(names, dict) or not all(isinstance(v, str) for v in names.values()):
+        raise SheetError("%s.art must map names to SVG text or .svg paths" % site)
+    ref = lambda v, s: _art_ref(v, s, names)  # noqa: E731
+    out = {"art": dict(names), "banner": ref(r.get("banner"), site + ".banner"),
+           "divider": ref(r.get("divider"), site + ".divider"),
+           "summary": compile_slot(r.get("summary"), site + ".summary"),
            "header": compile_slot(r.get("header"), site + ".header"),
            "since": bool(r.get("since")), "cards": [], "meters": [], "columns": [],
            "buttons": []}
     for i, c in enumerate(r.get("cards") or []):
         s = "%s.cards[%d]" % (site, i)
         _keys(c, _CARD, s)
-        out["cards"].append({"label": str(c.get("label", "")),
+        out["cards"].append({"label": str(c.get("label", "")), "art": ref(c.get("art"), s + ".art"),
                              **{k: compile_slot(c.get(k), "%s.%s" % (s, k))
                                 for k in ("value", "sub", "tone")}})
     for i, m in enumerate(r.get("meters") or []):
@@ -65,6 +76,7 @@ def compile_report(r, model):
                           **{k: compile_slot(mk.get(k), "%s.%s" % (s2, k))
                              for k in ("at", "label", "tone")}})
         out["meters"].append({"label": str(m.get("label", "")), "color": _color(m.get("color"), s),
+                              "art": ref(m.get("art"), s + ".art"),
                               "marks": marks,
                               **{k: compile_slot(m.get(k), "%s.%s" % (s, k))
                                  for k in ("value", "max", "text")}})
@@ -77,6 +89,7 @@ def compile_report(r, model):
         if isinstance(lim, bool) or not isinstance(lim, int) or lim < 1:
             raise SheetError("%s.limit must be a positive whole number" % s)
         out["columns"].append({"title": str(c.get("title", "")), "icon": _icon(c.get("icon"), s),
+                               "art": ref(c.get("art"), s + ".art"),
                                "list": c.get("list"), "owed": bool(c.get("owed")), "limit": lim,
                                **{k: compile_slot(c.get(k), "%s.%s" % (s, k))
                                   for k in ("where", "order", "text", "badge", "tone")}})
@@ -87,6 +100,52 @@ def compile_report(r, model):
             raise SheetError("%s needs label and prompt text" % s)
         out["buttons"].append({"label": b["label"], "prompt": b["prompt"]})
     return out
+
+
+def _art_ref(v, site, names):
+    """``"name"`` or ``{"use": name, "vars": {k: EXPR}, "width": N, "height": N}``."""
+    if v is None:
+        return None
+    if isinstance(v, str):
+        v = {"use": v}
+    if not isinstance(v, dict):
+        raise SheetError("%s must be an art name or {use, vars, width, height}" % site)
+    _keys(v, ("use", "vars", "width", "height"), site)
+    if v.get("use") not in names:
+        raise SheetError("%s: no art named %r in report.art" % (site, v.get("use")))
+    for k in ("width", "height"):
+        if k in v and (isinstance(v[k], bool) or not is_number(v[k]) or v[k] <= 0):
+            raise SheetError("%s.%s must be a positive number" % (site, k))
+    vs = v.get("vars") or {}
+    if not isinstance(vs, dict):
+        raise SheetError("%s.vars must be an object" % site)
+    return {"use": v["use"], "width": v.get("width"), "height": v.get("height"),
+            "vars": {k: compile_slot(x, "%s.vars.%s" % (site, k)) for k, x in vs.items()}}
+
+
+def load_art(report, shape_files):
+    """Resolve report.art (inline SVG or a path relative to the shape file declaring it)
+    into sanitised roots. Called by the loader, which knows the shape files."""
+    from .loader import read_json
+    roots = {}
+    for name, val in report["art"].items():
+        site = "shape.report.art.%s" % name
+        if val.lstrip().startswith("<"):
+            text = val
+        else:
+            base = None
+            for p in reversed(shape_files):
+                if name in ((read_json(p, "shape").get("report") or {}).get("art") or {}):
+                    base = os.path.dirname(p)
+                    break
+            path = os.path.normpath(os.path.join(base or ".", val))
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    text = fh.read(artlib.MAX_BYTES + 1)
+            except OSError as exc:
+                raise SheetError("%s: cannot read %s (%s)" % (site, path, exc))
+        roots[name] = artlib.sanitise(text, site)
+    report["art_roots"] = roots
 
 
 def _color(c, site):
@@ -120,8 +179,24 @@ def _txt(v):
 
 
 class Ctx:
-    def __init__(self, res):
+    def __init__(self, res, salt=""):
         self.res = res
+        sheet = res.sheet
+        self.prefix = "sr" + hashlib.sha1(("%s|%s|%s" % (sheet.path, res.at, salt))
+                                          .encode("utf-8")).hexdigest()[:6]
+        self.uses = 0
+
+    def art(self, ref, extra=None, height=None, site="report.art"):
+        """Inline SVG for one use of a pack art piece (or "")."""
+        if not ref:
+            return ""
+        roots = self.res.model.report.get("art_roots") or {}
+        vals = dict(extra or {})
+        for k, slot in ref["vars"].items():
+            vals[k] = self.ev(slot, site="%s.vars.%s" % (site, k))
+        self.uses += 1
+        return artlib.render(roots[ref["use"]], "%s-%d" % (self.prefix, self.uses), vals,
+                             ref.get("width"), ref.get("height") or height)
 
     def ev(self, slot, local=None, site="report"):
         if slot is None:
@@ -146,7 +221,7 @@ def render(res, inline=True, since=None, threads=()):
     rep = res.model.report
     if rep is None:
         raise SheetError("this pack's shape has no report block")
-    c = Ctx(res)
+    c = Ctx(res, salt=json.dumps([since and len(since), list(threads)]))
     owed = []
     if since:
         end = next((e["tick"] for e in reversed(since) if isinstance(e.get("tick"), dict)
@@ -155,10 +230,14 @@ def render(res, inline=True, since=None, threads=()):
     parts = []
     summ = c.ev(rep["summary"], site="report.summary")
     parts.append('<h2 class="sr-only">%s</h2>' % esc(summ))
+    banner = c.art(rep["banner"], site="report.banner")
+    if banner:
+        parts.append('<div style="margin-bottom:8px">%s</div>' % banner)
     head = c.ev(rep["header"], site="report.header")
     if head not in (None, ""):
         parts.append('<p style="margin:0 0 12px;font-size:13px;color:var(--text-secondary)">%s</p>'
                      % esc(head))
+    head_n = len(parts)
     cards = []
     for i, cd in enumerate(rep["cards"]):
         v = c.ev(cd["value"], site="report.cards[%d].value" % i)
@@ -167,11 +246,13 @@ def render(res, inline=True, since=None, threads=()):
         sub = c.ev(cd["sub"], site="report.cards[%d].sub" % i)
         tone = _tone(c.ev(cd["tone"], site="report.cards[%d].tone" % i))
         col = "var(--text-%s)" % tone if tone else "var(--text-primary)"
+        fig = c.art(cd["art"], {"value": v}, height=28, site="report.cards[%d].art" % i)
         cards.append(
-            '<div style="background:var(--bg-neutral);border-radius:12px;padding:10px 12px">'
+            '<div style="background:var(--bg-neutral);border-radius:12px;padding:10px 12px">%s'
             '<div style="font-size:13px;color:var(--text-secondary)">%s</div>'
             '<div style="font-size:24px;font-weight:500;color:%s">%s</div>%s</div>'
-            % (esc(cd["label"]), col, esc(_txt(v)),
+            % ('<div style="float:right">%s</div>' % fig if fig else "",
+               esc(cd["label"]), col, esc(_txt(v)),
                '<div style="font-size:12px;color:var(--text-muted)">%s</div>' % esc(sub)
                if sub not in (None, "") else ""))
     if cards:
@@ -204,6 +285,13 @@ def render(res, inline=True, since=None, threads=()):
                               'translateX(-50%%);font-size:11px;color:var(--text-muted);'
                               'white-space:nowrap">%s</div>' % (pct(at), esc(lab)))
         text = c.ev(m["text"], site=s + ".text")
+        if m["art"]:  # the pack's shape fills instead of a bar: {value} {max} {pct}
+            parts.append('<div style="margin:4px 0 12px"><div style="font-size:13px;'
+                         'color:var(--text-secondary);margin-bottom:4px">%s%s</div>%s</div>'
+                         % (esc(m["label"]), (" · " + esc(text)) if text not in (None, "") else "",
+                            c.art(m["art"], {"value": v, "max": mx, "pct": pct(v)},
+                                  site=s + ".art")))
+            continue
         parts.append(
             '<div style="margin:4px 0 %spx"><div style="font-size:13px;color:var(--text-secondary);'
             'margin-bottom:4px">%s%s</div><div style="position:relative;height:10px;'
@@ -221,6 +309,9 @@ def render(res, inline=True, since=None, threads=()):
         if more > 0:
             items += '<div style="font-size:12px;color:var(--text-muted)">and %d more</div>' % more
         icon = '<i class="ti ti-%s" aria-hidden="true"></i> ' % col["icon"] if col["icon"] else ""
+        if col["art"]:
+            icon = '<span style="vertical-align:middle">%s</span> ' % c.art(
+                col["art"], height=16, site="report.columns[%d].art" % i)
         cols.append('<div style="border:0.5px solid var(--border);border-radius:12px;'
                     'padding:10px 12px;min-width:0"><div style="font-size:13px;font-weight:500;'
                     'margin-bottom:6px">%s%s</div>%s</div>' % (icon, esc(col["title"]), items))
@@ -247,6 +338,13 @@ def render(res, inline=True, since=None, threads=()):
                          'background:transparent;color:var(--text-primary)">%s ↗</button>'
                          % (esc(json.dumps(b["prompt"])), esc(b["label"]))
                          for b in rep["buttons"]))
+    if rep["divider"]:
+        blocks, parts = parts[head_n:], parts[:head_n]
+        for j, b in enumerate(blocks):
+            if j:
+                parts.append('<div style="margin:6px 0">%s</div>'
+                             % c.art(rep["divider"], site="report.divider"))
+            parts.append(b)
     body = ('<div style="background:transparent;color:var(--text-primary);max-width:680px;'
             'font-size:14px;line-height:1.45">%s</div>' % "".join(parts))
     return body if inline else _page(body, esc(summ))

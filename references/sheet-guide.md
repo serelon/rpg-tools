@@ -670,6 +670,25 @@ status page whose content the pack declares in its shape:
   Tabler outline icons, flat styling, inline styles, no scripts; buttons call the host's
   `sendPrompt()`. Without `--inline` it writes a whole page with default colours. Every
   value is HTML-escaped. The content is the pack's: the engine knows nothing of hives.
+
+**Art.** A pack can bring its own SVG: `"art": {"comb": "art/comb.svg", "dot": "<svg ...>"}`
+(a path relative to the shape file that declares it, or inline SVG, at most 256 KB each).
+Blocks use it by name, or as `{"use": NAME, "vars": {"k": EXPR}, "width": N, "height": N}`:
+
+- `"banner"` (above the header) and `"divider"` (between sections) at the report level;
+- `"art"` on a card (a small figure; `{value}` is the card's value), on a column (in place
+  of the icon), on a meter (drawn **instead of** the bar, with `{value}`, `{max}` and `{pct}`
+  0-100 filled in: a pack shape can fill like a gauge, e.g. `<rect width="{pct}" ...>` in a
+  `viewBox="0 0 100 10"`).
+
+`{name}` placeholders in attribute values and text take the vars (escaped). Art is
+sanitised at load by an allowlist: drawing elements only (`svg g path rect circle ellipse
+line polyline polygon text tspan title desc defs linearGradient radialGradient stop
+clipPath mask pattern symbol use marker`); `script`, `foreignObject`, `image`, `a`, `style`
+and anything else are dropped; `on*` attributes go; `href` survives only as `#id`; any value
+with `url(` to anything but `#id`, `javascript:`, `expression(` or `@import` goes (also
+after vars are filled in); a DOCTYPE or ENTITY is refused. Every id is prefixed per report
+and per use (references follow), so two inline reports on one page never collide.
 - `shortcut:` the simulation folds without anchors, and steps every day (a 300-day skip over
   40 cohorts and 15 providers takes well under a second).
 

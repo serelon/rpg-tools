@@ -2,6 +2,7 @@
 (identical gains, --resume, undo), bit builtins and the summary view.
 Synthetic packs only."""
 import json
+import re
 import os
 import subprocess
 import sys
@@ -327,6 +328,73 @@ class TestReport(TickCase):
                       "format": "{d_ord} day ({d_ordw}), {m_ordw} month, {y_ordw} year"})
         self.assertEqual(c.display(c.day("0005-06-26")),
                          "26th day (twenty-sixth), sixth month, fifth year")
+
+
+EVIL = ('<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
+        'viewBox="0 0 100 10" onload="alert(1)">'
+        '<defs><linearGradient id="g"><stop offset="0" stop-color="#1baf7a"/></linearGradient>'
+        '<clipPath id="c"><rect width="100" height="10"/></clipPath></defs>'
+        '<script>alert(2)</script><foreignObject><div>x</div></foreignObject>'
+        '<image href="http://evil.example/x.png"/><a href="javascript:alert(3)"><rect/></a>'
+        '<rect id="bar" width="{pct}" height="10" fill="url(#g)" clip-path="url(#c)" '
+        'style="fill:url(http://evil.example/p)"/>'
+        '<use href="#bar"/><use xlink:href="http://evil.example/s.svg#x"/>'
+        '<text x="1" y="9" fill="{tint}">{label}</text></svg>')
+
+
+class TestArt(TickCase):
+    def make(self, report, files=None):
+        self.pack({"traits": {"x": num()}, "lists": {"rooms": {}}})
+        for rel, text in (files or {}).items():
+            os.makedirs(os.path.dirname(self.p("pack/" + rel)), exist_ok=True)
+            with open(self.p("pack/" + rel), "w") as fh:
+                fh.write(text)
+        write_json(self.p("pack/shape.json"), {"id": "s", "groups": {}, "report": report})
+        return self.sheet("v", start({"set": "x", "to": 3},
+                                     {"gain": "list.rooms", "id": "r", "entry": {"n": 1}}))
+
+    def test_sanitised_prefixed_and_filled(self):
+        v = self.make({
+            "art": {"bar": EVIL, "leaf": "art/leaf.svg"},
+            "banner": "leaf", "divider": "leaf",
+            "cards": [{"label": "X", "value": "x", "art": {"use": "leaf", "height": 20}}],
+            "meters": [{"label": "M", "value": "x", "max": "4",
+                        "art": {"use": "bar", "vars": {"label": "fmt('<{}>', x)",
+                                                       "tint": "'javascript:alert(4)'"}}}],
+            "columns": [{"title": "Rooms", "list": "rooms", "art": "leaf"}]},
+            files={"art/leaf.svg": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4">'
+                                   '<circle id="dot" r="2"/><use href="#dot"/></svg>'})
+        code, out, err = cli("report", v, "--inline")
+        self.assertEqual(code, 0, err)
+        low = out.lower()
+        for bad in ("<script", "foreignobject", "onload", "evil.example", "javascript:",
+                    "<image", "<a ", "alert("):
+            self.assertNotIn(bad, low, bad)
+        self.assertIn('width="75"', out)          # {pct} of 3 / 4
+        self.assertIn("&lt;3&gt;", out)          # a filled var is escaped
+        ids = re.findall(r'id="([^"]+)"', out)
+        self.assertEqual(len(ids), len(set(ids)))  # every use gets its own prefix
+        dot_ids = [i for i in ids if i.endswith("-dot")]
+        self.assertGreaterEqual(len(dot_ids), 4)  # banner, card, column, dividers
+        for i in dot_ids:
+            self.assertIn('href="#%s"' % i, out)
+        bar_id = [i for i in ids if i.endswith("-bar")][0]
+        pre = bar_id[:-len("-bar")]
+        self.assertIn('fill="url(#%s-g)"' % pre, out)
+        self.assertIn('clip-path="url(#%s-c)"' % pre, out)
+        out2 = cli("report", v, "--inline", "--at", "1200-01-01")[1]
+        self.assertFalse(set(re.findall(r'id="([^"]+)"', out2)) & set(ids))
+
+    def test_bad_art_fails_at_load(self):
+        for rep in ({"art": {"a": "<!DOCTYPE svg><svg/>"}, "banner": "a"},
+                    {"art": {"a": "<div/>"}, "banner": "a"},
+                    {"art": {"a": "<svg"}, "banner": "a"},
+                    {"art": {"a": "missing.svg"}, "banner": "a"},
+                    {"art": {"a": "<svg xmlns='http://www.w3.org/2000/svg'/>"}, "banner": "b"}):
+            v = self.make(rep)
+            code, out, err = cli("report", v)
+            self.assertEqual(code, 2, rep)
+            self.assertNotIn("Traceback", err)
 
 
 class TestReviewRegressions(TickCase):

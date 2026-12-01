@@ -695,9 +695,12 @@ def load_sheet(path):
             raise SheetError("sheet.json missing required field %r: %s" % (f, mpath))
     base = os.path.dirname(mpath)
     rules, _ = load_merged(manifest["rules"], base, "rules")
-    shape, _ = load_merged(manifest["shape"], base, "shape")
+    shape, shape_files = load_merged(manifest["shape"], base, "shape")
     catalog, _ = load_merged(manifest["catalog"], base, "catalog")
     model = Model(rules, shape, catalog)
+    if model.report is not None:
+        from .report import load_art
+        load_art(model.report, shape_files)
     patterns = manifest["history"]
     if isinstance(patterns, str):
         patterns = [patterns]
