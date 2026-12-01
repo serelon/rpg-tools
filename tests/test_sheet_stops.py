@@ -397,6 +397,108 @@ class TestArt(TickCase):
             self.assertNotIn("Traceback", err)
 
 
+class TestReviewRound2(TickCase):
+    """One test per finding the second adversarial round confirmed."""
+
+    def art_report(self, svg, vars_=None):
+        self.pack({"traits": {"x": num(), "tint": {"type": "text"}}})
+        write_json(self.p("pack/shape.json"), {"id": "s", "groups": {}, "report": {
+            "art": {"a": svg}, "banner": {"use": "a", "vars": vars_ or {}}}})
+        return self.sheet("v", start({"set": "x", "to": 1},
+                                     {"set": "tint", "to": "red;background:u\\72l(http://e.x/l)"}))
+
+    def test_css_escapes_image_set_and_var_bypass_are_dropped(self):
+        svg = ('<svg xmlns="http://www.w3.org/2000/svg" '
+               'style="background-image:\\75rl(http://e.x/a);fill:red">'
+               '<rect style="fill:u\\72l(http://e.x/b) red;stroke:#000"/>'
+               '<circle style="mask-image:image-set(\'http://e.x/c\' 1x)" fill="URL (http://e.x/d)"/>'
+               '<rect fill="{t}" style="fill:{t}"/>'
+               '<rect transform="translate(2,3)" fill="rgb(1,2,3)" stroke="var(--x)"/></svg>')
+        v = self.art_report(svg, {"t": "tint"})
+        code, out, err = cli("report", v, "--inline")
+        self.assertEqual(code, 0, err)
+        svg_out = out[out.index("<svg"):out.index("</svg>")]
+        for bad in ("e.x", "\\", "image-set", "var("):
+            self.assertNotIn(bad, svg_out, bad)
+        self.assertIn('style="fill:red"', out)          # the safe declaration survives
+        self.assertIn('style="stroke:#000"', out)
+        self.assertIn('transform="translate(2,3)"', out)
+        self.assertIn('fill="rgb(1,2,3)"', out)
+
+    def test_quoted_internal_refs_survive_and_are_prefixed(self):
+        svg = ('<svg xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="g"/></defs>'
+               '<rect fill="url(\'#g\')" style="fill:url(&quot;#g&quot;)"/></svg>')
+        v = self.art_report(svg)
+        out = cli("report", v, "--inline")[1]
+        gid = re.search(r'id="([^"]+-g)"', out).group(1)
+        self.assertIn('fill="url(#%s)"' % gid, out)
+        self.assertIn('style="fill:url(#%s)"' % gid, out)
+
+    def test_deep_art_is_a_clean_error_and_ids_differ_per_render(self):
+        v = self.art_report('<svg xmlns="http://www.w3.org/2000/svg">' + "<g>" * 1200
+                            + "</g>" * 1200 + "</svg>")
+        code, out, err = cli("report", v)
+        self.assertEqual(code, 2)
+        self.assertNotIn("Traceback", err)
+        v = self.art_report('<svg xmlns="http://www.w3.org/2000/svg"><g id="k"/></svg>')
+        a, b = cli("report", v, "--inline")[1], cli("report", v, "--inline")[1]
+        self.assertNotEqual(re.findall(r'id="([^"]+)"', a), re.findall(r'id="([^"]+)"', b))
+
+    def test_guarded_hold_is_seen_by_later_transitions(self):
+        self.pack({"traits": {"black": num(), "big": num()}, "lists": {"p": {}},
+                   "flows": {"dig": {"for_each": "p", "produce": {"entry.progress": 25}}},
+                   "transitions": {"p": {
+                       "cut": {"at": 40, "when": "black >= 300", "blocked": "no black",
+                               "effects": [{"add": "black", "by": -300}]},
+                       "bigcut": {"at": 45, "effects": [{"add": "big", "by": 1}]}}}})
+        v = self.sheet("v", start({"gain": "list.p", "id": "d", "entry": {"progress": 0}}))
+        t, rep = self.tick(v, "t1", "1200-01-04", start="1200-01-01")
+        self.assertEqual(rep.transitions, [])
+        self.assertEqual(self.values(v)[0].get("big", 0), 0)
+
+    def old_tree(self, n=""):
+        """A tree tick as the engine wrote it before end events recorded the root."""
+        v = TestReviewRegressions.tree(self, n)
+        for who in ("v" + n, "c" + n):
+            for tid in ("a", "b"):
+                path = self.p("%s/history/tick-%s.json" % (who, tid))
+                data = json.load(open(path))
+                for e in data["events"]:
+                    (e.get("tick") or {}).pop("root", None)
+                write_json(path, data)
+        return v
+
+    def test_undo_of_pre_root_tree_ticks_from_the_top(self):
+        v = self.old_tree()
+        p = undo.plan(load_sheet(v), "1200-01-10")
+        self.assertEqual(sorted(os.path.basename(os.path.dirname(os.path.dirname(f["path"])))
+                                for f in p["files"]), ["c", "v"])
+
+    def test_undo_symlinked_child_counts_once(self):
+        self.pack({"traits": {"x": num()}, "flows": {"g": {"produce": {"x": 1}}}},
+                  name="child")
+        self.pack({"mounts": {"pod": {}}})
+        self.sheet("c", start(), rules="child")
+        os.symlink(self.p("c"), self.p("clink"))
+        v = self.sheet("v", start({"mount": "pod", "id": "c", "ref": "../c"},
+                                  {"mount": "pod", "id": "d", "ref": "../clink"}))
+        self.tick(v, "a", "1200-01-05", start="1200-01-02")
+        p = undo.plan(load_sheet(v), "1200-01-01")
+        self.assertEqual(len(p["files"]), 2)  # v's and c's, not c's twice
+        self.assertEqual(self.values(self.p("c"))[0]["x"], 4)  # simulated once, not per alias
+        code, out, err = cli("undo", v, "--after", "1200-01-01")
+        self.assertEqual(code, 0, err)
+
+    def test_resume_json_with_a_non_dict_tick(self):
+        self.pack({"traits": {"x": num()}})
+        v = self.sheet("v", start())
+        write_json(self.p("v/history/tick-z.json"), {"events": [
+            {"date": "1200-01-01", "effects": [], "tick": "x"}]})
+        code, out, err = cli("tick", v, "--id", "z", "--to", "1200-02", "--resume", "--json")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("Traceback", err)
+
+
 class TestReviewRegressions(TickCase):
     """One test per finding the adversarial review confirmed."""
 

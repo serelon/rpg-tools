@@ -18,8 +18,8 @@ accent (anything else is plain). ``--inline`` gives an HTML fragment for a chat 
 host (its CSS variables, no document wrapper); without it, a whole page with defaults.
 Every value is HTML-escaped.
 """
-import hashlib
 import html
+import secrets
 import json
 import os
 
@@ -181,9 +181,9 @@ def _txt(v):
 class Ctx:
     def __init__(self, res, salt=""):
         self.res = res
-        sheet = res.sheet
-        self.prefix = "sr" + hashlib.sha1(("%s|%s|%s" % (sheet.path, res.at, salt))
-                                          .encode("utf-8")).hexdigest()[:6]
+        # random per render: two reports of one sheet on one page (before and after a
+        # tick, say) must never share ids, or one's url(#...) paints with the other's defs
+        self.prefix = "sr" + secrets.token_hex(4)
         self.uses = 0
 
     def art(self, ref, extra=None, height=None, site="report.art"):

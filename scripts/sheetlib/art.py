@@ -28,8 +28,44 @@ ALLOWED = {"svg", "g", "path", "rect", "circle", "ellipse", "line", "polyline", 
            "text", "tspan", "title", "desc", "defs", "linearGradient", "radialGradient",
            "stop", "clipPath", "mask", "pattern", "symbol", "use", "marker"}
 MAX_BYTES = 256 * 1024
-_BAD_VALUE = re.compile(r"javascript:|expression\s*\(|@import|url\(\s*['\"]?(?!#)", re.I)
-_REF = re.compile(r"url\(\s*#([A-Za-z_][\w.-]*)\s*\)")
+MAX_DEPTH = 64
+# Values are allowlisted, not blocklisted: the only functions a value may call are these,
+# and url() only to an internal #id. No backslashes (CSS escapes), no @, no "javascript:".
+FUNCS = {"url", "rgb", "rgba", "hsl", "hsla", "translate", "rotate", "scale", "matrix",
+         "skewx", "skewy"}
+STYLE_PROPS = {"fill", "fill-opacity", "fill-rule", "stroke", "stroke-width", "stroke-opacity",
+               "stroke-linecap", "stroke-linejoin", "stroke-dasharray", "stroke-dashoffset",
+               "stroke-miterlimit", "opacity", "stop-color", "stop-opacity", "clip-path",
+               "clip-rule", "mask", "font-size", "font-family", "font-weight", "font-style",
+               "text-anchor", "dominant-baseline", "letter-spacing", "visibility",
+               "paint-order", "vector-effect", "color"}
+_FUNC = re.compile(r"([A-Za-z-]*)\s*\(")
+_URL = re.compile(r"url\(\s*(['\"]?)#[A-Za-z_][\w.-]*\1\s*\)", re.I)
+_REF = re.compile(r"url\(\s*(['\"]?)#([A-Za-z_][\w.-]*)\1\s*\)", re.I)
+
+
+def safe_value(v):
+    """True when an attribute value can't fetch, run or escape anything."""
+    if "\\" in v or "@" in v or re.search(r"javascript:|expression|-moz-binding|behavior", v, re.I):
+        return False
+    for m in _FUNC.finditer(v):
+        if m.group(1).lower() not in FUNCS:
+            return False
+    rest = _URL.sub("", v)
+    return not re.search(r"url\s*\(", rest, re.I)
+
+
+def safe_style(v):
+    """Keep only allowlisted properties with safe values (or None if nothing survives)."""
+    out = []
+    for decl in v.split(";"):
+        if ":" not in decl:
+            continue
+        prop, val = decl.split(":", 1)
+        prop = prop.strip().lower()
+        if prop in STYLE_PROPS and safe_value(val):
+            out.append("%s:%s" % (prop, val.strip()))
+    return ";".join(out) or None
 _VAR = re.compile(r"\{([a-z_][a-z0-9_]*)\}")
 
 
@@ -51,6 +87,12 @@ def sanitise(text, site):
         raise SheetError("%s: art is not well-formed SVG (%s)" % (site, exc))
     if _local(root.tag) != "svg":
         raise SheetError("%s: art must have an <svg> root" % site)
+    stack = [(root, 1)]
+    while stack:  # depth check without recursion (everything after this recurses)
+        el, d = stack.pop()
+        if d > MAX_DEPTH:
+            raise SheetError("%s: art nested deeper than %d" % (site, MAX_DEPTH))
+        stack.extend((c, d + 1) for c in el)
     _clean(root)
     return root
 
@@ -62,12 +104,29 @@ def _clean(el):
         else:
             _clean(child)
     for k in list(el.attrib):
-        name = _local(k).lower()
-        v = el.attrib[k]
-        if name.startswith("on") or _BAD_VALUE.search(v):
+        _check_attr(el, k, el.attrib[k])
+
+
+def _check_attr(el, k, v):
+    """Keep, rewrite (style) or drop one attribute."""
+    name = _local(k).lower()
+    if name.startswith("on") or (k.startswith("{") and not k.startswith("{%s}" % XLINK)):
+        del el.attrib[k]  # event handlers; foreign namespaces (xml:base, ev:...)
+    elif name == "href":
+        if not re.fullmatch(r"#[A-Za-z_][\w.-]*", v):
             del el.attrib[k]
-        elif name == "href" and not v.startswith("#"):
+        else:
+            el.set(k, v)
+    elif name == "style":
+        sv = safe_style(v)
+        if sv is None:
             del el.attrib[k]
+        else:
+            el.set(k, sv)
+    elif not safe_value(v):
+        del el.attrib[k]
+    else:
+        el.set(k, v)
 
 
 def render(root, prefix, vars_=None, width=None, height=None):
@@ -78,8 +137,8 @@ def render(root, prefix, vars_=None, width=None, height=None):
 
     def fill(s):
         s = _VAR.sub(lambda m: vals.get(m.group(1), m.group(0)), s)
-        s = _REF.sub(lambda m: "url(#%s-%s)" % (prefix, m.group(1))
-                     if m.group(1) in ids else m.group(0), s)
+        s = _REF.sub(lambda m: "url(#%s-%s)" % (prefix, m.group(2))
+                     if m.group(2) in ids else m.group(0), s)
         return s
     for n in el.iter():
         for k, v in list(n.attrib.items()):
@@ -89,12 +148,7 @@ def render(root, prefix, vars_=None, width=None, height=None):
             elif name == "href" and v[1:] in ids:
                 n.set(k, "#%s-%s" % (prefix, v[1:]))
             else:
-                v2 = fill(v)
-                if v2 != v and (_BAD_VALUE.search(v2) or
-                                (name == "href" and not v2.startswith("#"))):
-                    del n.attrib[k]  # a filled-in value may not smuggle in a URL
-                else:
-                    n.set(k, v2)
+                _check_attr(n, k, fill(v))  # a filled-in value is checked like pack art
         if n.text:
             n.text = fill(n.text)
         if n.tail:

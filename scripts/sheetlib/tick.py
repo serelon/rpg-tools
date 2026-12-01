@@ -93,15 +93,16 @@ class Sim:
         self.out = []
         self.n_out = 0
         self.was_active = False
-        tick.registry[sheet.path] = self
-        stack = path_stack + [sheet.path]
+        tick.registry[os.path.realpath(sheet.path)] = self  # a symlinked alias is one sheet
+        stack = path_stack + [os.path.realpath(sheet.path)]
         for path in self.mount_paths(tick.end):
-            if path in stack:
-                raise TickError("mount cycle: %s" % " -> ".join(stack + [path]))
-            if path not in tick.registry:
+            real = os.path.realpath(path)
+            if real in stack:
+                raise TickError("mount cycle: %s" % " -> ".join(stack + [real]))
+            if real not in tick.registry:
                 from .loader import load_sheet
                 Sim(load_sheet(path), tick, stack)
-            self.children[path] = tick.registry[path]
+            self.children[path] = tick.registry[real]
 
     def mount_paths(self, end):
         out = []
@@ -125,9 +126,10 @@ class Sim:
         """Post-order over children live-mounted now: children before parents, each once.
         A child that is not mounted anywhere in the tree today does not tick."""
         seen = set() if seen is None else seen
-        if self.sheet.path in seen:
+        real = os.path.realpath(self.sheet.path)
+        if real in seen:
             return []
-        seen.add(self.sheet.path)
+        seen.add(real)
         out = []
         for kind in list(self.folder.state.mounts):
             for mt in live_mounts(self.folder.state, kind):
@@ -664,6 +666,7 @@ class Tick:
                 if t.get("when") is not None and not sim.ev(
                         t["when"], {"entry": row}, "transitions.%s.%s.when" % (lname, t["id"])):
                     e.data[field] = normalise(at)  # held at the threshold until the guard opens
+                    after = at  # later transitions on this field see the held value
                     if not held:
                         e.data[hk] = True
                         if t.get("blocked"):

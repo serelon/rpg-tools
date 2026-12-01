@@ -378,8 +378,8 @@ def _tick_resume(a, sheet):
         out(json.dumps({"tick": a.id, "resumed": True, "from": end.get("from"),
                         "through": end.get("through"), "file": rel(path),
                         "stopped": end.get("stopped", []), "requested": end.get("requested"),
-                        "transitions": [e for e in evs
-                                        if (e.get("tick") or {}).get("kind") == "transition"],
+                        "transitions": [e for e in evs if isinstance(e.get("tick"), dict)
+                                        and e["tick"].get("kind") == "transition"],
                         "owed": end.get("owed", [])}, ensure_ascii=False, indent=2))
         return 0
     L = ["tick %s already written: %s → %s (%d events in %s)" % (
@@ -389,7 +389,7 @@ def _tick_resume(a, sheet):
             "%s%s" % (o["roll"], " [%s]" % o["entry"] if o.get("entry") else "")
             for o in end["stopped"])))
     for e in evs:
-        if (e.get("tick") or {}).get("kind") == "transition":
+        if isinstance(e.get("tick"), dict) and e["tick"].get("kind") == "transition":
             L.append("  %s  %s" % (e["date"], e.get("when", "")))
     if end.get("owed"):
         L.append("rolls owed:")

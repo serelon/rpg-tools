@@ -28,9 +28,10 @@ def tree(sheet):
     out, seen, todo, problems = [], set(), [sheet], []
     while todo:
         s = todo.pop(0)
-        if s.path in seen:
+        real = os.path.realpath(s.path)  # a symlinked alias is the same ledger
+        if real in seen:
             continue
-        seen.add(s.path)
+        seen.add(real)
         out.append(s)
         for hf in s.history:
             for raw in hf.events:
@@ -40,7 +41,8 @@ def tree(sheet):
                         if os.path.isdir(p):
                             p = os.path.join(p, "sheet.json")
                         p = os.path.abspath(p)
-                        if p in seen or any(t.path == p for t in todo):
+                        if os.path.realpath(p) in seen or any(
+                                os.path.realpath(t.path) == os.path.realpath(p) for t in todo):
                             continue
                         try:
                             todo.append(load_sheet(p))
@@ -81,9 +83,19 @@ def plan(sheet, after, sources=()):
                                                 "before its start)" % (s.id, hf.rel, t["from"],
                                                                        t["through"], after))
                     continue
-                root = t.get("root", ".")
-                ran_by = os.path.abspath(os.path.join(s.dir, root))
-                if ran_by != sheet.dir:
+                root = t.get("root")
+                if root is None:  # written before ticks recorded their root sheet
+                    if s.path == sheet.path:
+                        root = "."  # shortcut: assume own; undo old tree ticks from the top
+                    elif any(h.stem == hf.stem for h in sheet.history):
+                        root = os.path.relpath(sheet.dir, s.dir)  # the undo sheet ran it too
+                    else:
+                        out["conflicts"].append("%s: %s predates root tracking and the sheet "
+                                                "undo runs on has no part of it; undo from the "
+                                                "sheet that ran it" % (s.id, hf.rel))
+                        continue
+                ran_by = os.path.realpath(os.path.join(s.dir, root))
+                if ran_by != os.path.realpath(sheet.dir):
                     out["conflicts"].append("%s: %s was run from %s; undo from there so the "
                                             "whole tick goes" % (s.id, hf.rel, root))
                     continue

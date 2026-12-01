@@ -632,7 +632,9 @@ A rerolled turn leaves the discarded turn's writes on disk. Three tools:
   `--source` no sheet in the tree has is an error. The plan, with every removed event in
   full, is printed **before** anything is removed, so the transcript is the backup; files
   are staged first, so a failure while staging changes nothing. This is the deliberate
-  exception to "writers only append".
+  exception to "writers only append". Ticks written before ticks recorded their root
+  (before 2026-12-01) are attributed to the sheet undo runs on when it has a part of them:
+  undo old tree ticks from the top sheet.
 
 ### Report
 
@@ -685,10 +687,15 @@ Blocks use it by name, or as `{"use": NAME, "vars": {"k": EXPR}, "width": N, "he
 sanitised at load by an allowlist: drawing elements only (`svg g path rect circle ellipse
 line polyline polygon text tspan title desc defs linearGradient radialGradient stop
 clipPath mask pattern symbol use marker`); `script`, `foreignObject`, `image`, `a`, `style`
-and anything else are dropped; `on*` attributes go; `href` survives only as `#id`; any value
-with `url(` to anything but `#id`, `javascript:`, `expression(` or `@import` goes (also
-after vars are filled in); a DOCTYPE or ENTITY is refused. Every id is prefixed per report
-and per use (references follow), so two inline reports on one page never collide.
+and anything else are dropped; `on*` attributes and foreign-namespace attributes go; `href`
+survives only as `#id`. Values are allowlisted too: the only functions a value may call are
+`url rgb rgba hsl hsla translate rotate scale matrix skewX skewY`, `url()` only to `#id`
+(quoted or not), and nothing with a backslash (CSS escapes), `@` or `javascript:`; `style`
+keeps only allowlisted properties (`fill stroke stroke-width opacity stop-color font-size
+…`) with such values. The same check runs again after vars are filled in, so ledger text
+can't smuggle a URL. A DOCTYPE or ENTITY is refused, and art nested deeper than 64 levels
+is a load error. Ids get a random prefix per render and per use (references follow), so
+two inline reports on one page, even of the same sheet, never collide.
 - `shortcut:` the simulation folds without anchors, and steps every day (a 300-day skip over
   40 cohorts and 15 providers takes well under a second).
 
