@@ -170,6 +170,8 @@ class Sim:
     def set_today(self, day):
         for eng in (self.folder.e, self.loud, self.shadow.e):
             eng.today = day
+        self.folder.state.bump()  # derived values and the list view read today(): a new day
+        # is a new state, or a day with no ledger event sees yesterday's ages
 
     # -- balances
     def dawn(self):

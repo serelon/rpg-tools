@@ -1073,3 +1073,19 @@ class TestNightRound2(TickCase):
         code, out, err = cli("resolve", v, "--summary", "--section", "values", "--section", "g")
         self.assertEqual(code, 0, err)
         self.assertIn("y 14", out)
+
+
+class TestNightDayCache(TickCase):
+    def test_a_no_op_event_does_not_change_a_tick(self):
+        # flows read today's derived values (ages), whether or not a ledger event lands
+        self.pack({"traits": {"food": num(), "noise": num()},
+                   "derived": {"age": "today() - day('1200-01-01')"},
+                   "flows": {"eat": {"produce": {"food": "age"}}},
+                   "rolls": {"old": {"when": "age > 100", "message": "old"}}})  # reads age at dusk
+        a = self.sheet("a", start({"set": "food", "to": 0}))
+        b = self.sheet("b", start({"set": "food", "to": 0}) + [
+            {"date": "1200-01-0%d" % d, "effects": [{"set": "noise", "to": d}]} for d in (2, 3, 4)])
+        self.tick(a, "t1", "1200-01-05", start="1200-01-01")
+        self.tick(b, "t1", "1200-01-05", start="1200-01-01")
+        self.assertEqual(self.values(a)[0]["food"], 0 + 1 + 2 + 3 + 4)
+        self.assertEqual(self.values(b)[0]["food"], 0 + 1 + 2 + 3 + 4)
