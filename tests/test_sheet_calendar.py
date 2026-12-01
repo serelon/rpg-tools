@@ -106,6 +106,29 @@ class TestPureBuiltins(unittest.TestCase):
                 evx(src)
 
 
+class TestListFieldsReadEarlierLists(unittest.TestCase):
+    """A list field may read lists declared before its own (a group-by with match), never later ones."""
+    RULES = {"id": "t", "traits": {"n": {"type": "number"}},
+             "lists": {"rooms": {"fields": {"crop": "entry.base * 2", "late": "count(list.zones)"}},
+                       "zones": {"fields": {
+                           "crop": "sum(select(list.rooms[*].crop, match(list.rooms[*].zone, entry.id)))"}}},
+             "derived": {"total": "sum(list.zones[*].crop)"}}
+
+    def test_group_by_and_later_list_refused(self):
+        sd = SheetDir(self.RULES, history={"s01": [ev("1130-01-01",
+            {"gain": "list.rooms", "id": "a", "entry": {"base": 1, "zone": "q"}},
+            {"gain": "list.rooms", "id": "b", "entry": {"base": 3, "zone": "r"}},
+            {"gain": "list.rooms", "id": "c", "entry": {"base": 5, "zone": "q"}},
+            {"gain": "list.zones", "id": "q"}, {"gain": "list.zones", "id": "r"})]})
+        self.addCleanup(sd.cleanup)
+        doc, _ = sd.resolve()
+        zones = {e["id"]: e["fields"]["crop"] for e in doc["lists"]["zones"]}
+        self.assertEqual(zones, {"q": 12, "r": 6})
+        self.assertEqual(doc["derived"]["total"], 18)
+        self.assertIsNone(doc["lists"]["rooms"][0]["fields"]["late"])  # zones is declared later
+        self.assertTrue(any("declared before" in w["message"] for w in doc["warnings"]))
+
+
 class TestStateBuiltins(unittest.TestCase):
     RULES = {"id": "t", "traits": {"n": {"type": "number"}},
              "lists": {"gear": {}}, "spans": {"trip": {}},

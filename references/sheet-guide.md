@@ -127,7 +127,10 @@ is an expression; `cost` prices a `gain` (local `entry`); `catalog` joins an ent
 to a catalog entry (name/text/levels); `fields` are computed per entry (local `entry`) and
 visible everywhere, including projections (and to flows, rolls and transitions). They are
 evaluated in declaration order, and each sees the ones before it as `entry.NAME`
-(`age` → `eff_age` → `stage`); a field that reads a later one gets `None`:
+(`age` → `eff_age` → `stage`); a field that reads a later one gets `None`. A list field may
+read **lists declared before its own** (already built), so `match` + `select` gives a group-by
+(`zones.crop = sum(select(list.rooms[*].crop, match(list.rooms[*].zone, entry.id)))`); reading its own
+list or a later one is a cycle (`None`, with a warning):
 
 ```json
 "lists": {"gear": {"name": "Gear", "fields": {"load": "entry.weight * entry.qty"}}},
