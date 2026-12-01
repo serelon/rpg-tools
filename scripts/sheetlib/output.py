@@ -488,3 +488,105 @@ def _comment_safe(text):
     """Keep a string inside a ``/* */`` comment: no ``*/``, no ``<``, one line."""
     return (str(text).replace("*/", "* /").replace("<", "&lt;")
             .replace("\r", " ").replace("\n", " "))
+
+
+# ------------------------------------------------------------------ sections + summary
+
+HEAD = ("format", "view", "at", "character", "system")
+TOP = ("values", "derived", "spans", "mounts", "anchors", "warnings", "notices")
+
+
+def select_sections(doc, names):
+    """Keep only the named parts: a shape group or section id, a list name, or one of
+    values / derived / spans / mounts / anchors / warnings / notices. Unknown → SheetError."""
+    from .expr import SheetError
+    out = {k: doc[k] for k in HEAD if k in doc}
+    groups, lists = [], {}
+    for n in names:
+        hit = False
+        if n in TOP and n in doc:
+            out[n] = doc[n]
+            hit = True
+        if n in doc.get("lists", {}):
+            lists[n] = doc["lists"][n]
+            hit = True
+        for g in doc.get("groups", []):
+            if g["id"] == n:
+                groups.append(g)
+                hit = True
+            else:
+                secs = [s for s in g.get("sections", []) if s["id"] == n]
+                if secs:
+                    groups.append(dict(g, sections=secs))
+                    hit = True
+        if not hit:
+            known = sorted(set([k for k in TOP if k in doc] + list(doc.get("lists", {}))
+                               + [g["id"] for g in doc.get("groups", [])]
+                               + [s["id"] for g in doc.get("groups", []) for s in g.get("sections", [])]))
+            raise SheetError("no section %r (known: %s)" % (n, ", ".join(known)))
+    if groups:
+        out["groups"] = groups
+    if lists:
+        out["lists"] = lists
+    return out
+
+
+def _short(v):
+    v = normalise(v)
+    if isinstance(v, float):
+        v = round(v, 2)
+    if isinstance(v, dict):
+        return "{" + ", ".join("%s: %s" % (k, _short(x)) for k, x in v.items()) + "}"
+    if isinstance(v, list):
+        return "[" + ", ".join(_short(x) for x in v) + "]"
+    return "-" if v is None else str(v)
+
+
+def _pairs(d, width=100):
+    lines, cur = [], ""
+    for k, v in d.items():
+        item = "%s %s" % (k, _short(v))
+        if cur and len(cur) + 3 + len(item) > width:
+            lines.append(cur)
+            cur = item
+        else:
+            cur = item if not cur else cur + " · " + item
+    if cur:
+        lines.append(cur)
+    return lines
+
+
+def summary(doc):
+    """A short, human-readable text view of a resolved (possibly section-filtered) doc."""
+    ch = doc.get("character") or {}
+    L = ["%s (%s) at %s, %s view" % (ch.get("name"), ch.get("id"), doc.get("at") or "latest",
+                                     doc.get("view"))]
+    for part in ("values", "derived"):
+        if doc.get(part):
+            L.append("%s:" % part)
+            L.extend("  " + x for x in _pairs(doc[part]))
+    for name, ents in (doc.get("lists") or {}).items():
+        L.append("list %s (%d):" % (name, len(ents)))
+        for e in ents:
+            f = " ".join("%s=%s" % (k, _short(v)) for k, v in (e.get("fields") or {}).items())
+            nm = "" if e.get("name") in (None, e["id"]) else " %s" % e["name"]
+            L.append("  %s%s%s" % (e["id"], nm, (": " + f) if f else ""))
+    for g in doc.get("groups") or []:
+        for s in g.get("sections", []):
+            if s.get("kind") == "mounts":
+                L.append("%s / %s:" % (g.get("name") or g["id"], s.get("name") or s["id"]))
+                for r in s.get("rows", []):
+                    L.append("  %s: %s" % (r["id"], " ".join(
+                        "%s=%s" % (f["key"], _short(f["value"])) for f in r["fields"])))
+    if doc.get("spans"):
+        L.append("spans:")
+        for sp in doc["spans"]:
+            L.append("  %s %s %s→%s (%s y)" % (sp["kind"], sp["id"], sp["start"],
+                                               sp["end"] or "open", sp["years"]))
+    for kind, ms in (doc.get("mounts") or {}).items():
+        L.append("mounts %s: %s" % (kind, ", ".join(m["id"] for m in ms) or "-"))
+    for part in ("notices", "warnings"):
+        if doc.get(part):
+            L.append("%s:" % part)
+            L.extend("  [%s] %s" % (n["code"], n["message"]) for n in doc[part])
+    return "\n".join(L)

@@ -129,11 +129,39 @@ class Calendar:
         y, m, d = dates.parse(iso)
         name = self.names[m - 1] if len(self.names) == 12 else str(m)
         tokens = {"y": y, "m": "%02d" % m, "d": d, "month": name,
-                  "epoch_days": n - self.epoch if self.epoch is not None else n}
+                  "epoch_days": n - self.epoch if self.epoch is not None else n,
+                  "d_ord": ordinal(d), "d_ordw": ordinal_words(d),
+                  "m_ordw": ordinal_words(m), "y_ordw": ordinal_words(y)}
         try:
             return self.fmt.format(**tokens)
         except (KeyError, IndexError, ValueError):
             return iso
+
+
+_ONES = ("zero one two three four five six seven eight nine ten eleven twelve thirteen "
+         "fourteen fifteen sixteen seventeen eighteen nineteen").split()
+_TENS = "_ _ twenty thirty forty fifty sixty seventy eighty ninety".split()
+_ORD = {"one": "first", "two": "second", "three": "third", "five": "fifth", "eight": "eighth",
+        "nine": "ninth", "twelve": "twelfth"}
+
+
+def ordinal(n):
+    """26 → 26th, 1 → 1st, 12 → 12th."""
+    suf = "th" if 10 <= n % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+    return "%d%s" % (n, suf)
+
+
+def ordinal_words(n):
+    """1..99 as ordinal words (26 → twenty-sixth); anything else as ``ordinal``."""
+    if not 1 <= n <= 99:
+        return ordinal(n)
+    if n < 20:
+        w = _ONES[n]
+        return _ORD.get(w, w + "th")
+    tens, ones = divmod(n, 10)
+    if ones == 0:
+        return _TENS[tens][:-1] + "ieth"
+    return "%s-%s" % (_TENS[tens], ordinal_words(ones))
 
 
 GREGORIAN = Calendar()

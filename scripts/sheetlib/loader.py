@@ -17,6 +17,7 @@ import re
 
 from .calendar import Calendar
 from .flows import TickRules
+from .report import compile_report
 from .expr import (RESERVED, SheetError, compile_slot, valid_key, valid_segment)
 
 TRAIT_TYPES = ("rating", "enum", "number", "text", "compound", "relation")
@@ -396,6 +397,8 @@ class Model:
                 raise SheetError("traits.%s.overflow must be \"lost\" or a declared trait" % key)
         self.tick = TickRules(self)
         self._validate_shape()
+        rep = self.shape.get("report")
+        self.report = compile_report(rep, self) if rep is not None else None
 
     def _check_tdef(self, d, site, is_class, inherited=None):
         inherited = inherited or {}
@@ -692,9 +695,12 @@ def load_sheet(path):
             raise SheetError("sheet.json missing required field %r: %s" % (f, mpath))
     base = os.path.dirname(mpath)
     rules, _ = load_merged(manifest["rules"], base, "rules")
-    shape, _ = load_merged(manifest["shape"], base, "shape")
+    shape, shape_files = load_merged(manifest["shape"], base, "shape")
     catalog, _ = load_merged(manifest["catalog"], base, "catalog")
     model = Model(rules, shape, catalog)
+    if model.report is not None:
+        from .report import load_art
+        load_art(model.report, shape_files)
     patterns = manifest["history"]
     if isinstance(patterns, str):
         patterns = [patterns]
