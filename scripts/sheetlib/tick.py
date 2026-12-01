@@ -398,6 +398,7 @@ class Tick:
         act = self.root.active()
         for sim in act:
             sim.was_active = True
+            self._seed_rolls(sim)
             sim.dawn()
         for name, params in self.occ.get(day, []):
             od = self.root.rules.occurrences[name]
@@ -640,10 +641,10 @@ class Tick:
             e = (sim.folder.state.lists.get(lname) or {}).get(eid)
             if e is None or e.retired:
                 continue
+            after = e.data.get(field)  # read once, as stored ticks were made (replay stays equal)
             for t in sim.rules.transitions[lname]:
-                if t["field"] != field or e.retired:
+                if t["field"] != field:
                     continue
-                after = e.data.get(field)
                 hk = "held_%s" % t["id"]
                 held = bool(e.data.get(hk))
                 # the list-view row: stored fields plus computed list fields
@@ -654,6 +655,10 @@ class Tick:
                 if not is_number(at):
                     continue
                 crossed = _num(before) < at <= _num(after) + EPS
+                if held and _num(after) < at - EPS:  # fell back below: the blocked spell is over
+                    e.data[hk] = False
+                    sim.folder.state.bump()
+                    held = False
                 if not (crossed or (held and _num(after) >= at - EPS)):
                     continue
                 if t.get("when") is not None and not sim.ev(
@@ -702,6 +707,19 @@ class Tick:
                 self.stops.append(o)
         self.report.owed.append(o)
 
+    def _seed_rolls(self, sim):
+        """Rows new today (ledger gains) take their baseline before the day's flows, so a
+        row gained false and pushed true by today's flows is a change; one gained already
+        true is not."""
+        for rid, rd in sim.rules.rolls.items():
+            if rd["scope"] == "sheet":
+                continue
+            for r in sim.env.list_view().get(rd["scope"][5:], []):
+                k = (sim.name, rid, r["id"])
+                if k not in self.prev_rolls:
+                    self.prev_rolls[k] = bool(sim.ev(rd["when"], {"entry": r},
+                                                     "rolls.%s.when" % rid))
+
     def _rolls(self, sim, day, baseline=False):
         sim.set_today(day)
         for rid, rd in sim.rules.rolls.items():
@@ -729,6 +747,8 @@ class Tick:
         if final:
             t["end"] = True
             t["checkpoint"] = self.checkpoint
+            # the sheet that ran the tick, from this ledger's dir (undo retracts whole ticks)
+            t["root"] = os.path.relpath(self.root.sheet.dir, sim.sheet.dir).replace(os.sep, "/")
             if self.occ_raw:
                 t["occur"] = [o for o in self.occ_raw if self.cal.day(o[1]) <= day]
             if self.stops:
@@ -797,9 +817,10 @@ def check_ticks(sheet):
     out = []
     for i, (_, t) in enumerate(ends):
         try:
+            # stops off: the recorded `through` is where it ended (a stop, or --no-stop)
             tk = Tick(sheet, t["id"], t["through"], start=t["from"],
                       occurrences=[tuple(o) for o in t.get("occur") or []],
-                      checkpoint=t.get("checkpoint", "month"), ignore=stems[i:])
+                      checkpoint=t.get("checkpoint", "month"), ignore=stems[i:], stops=False)
             tk.run()
         except SheetError as exc:
             out.append({"code": "tick-drift", "message": "tick %s cannot be replayed: %s"

@@ -156,7 +156,7 @@ def render(res, inline=True, since=None, threads=()):
     summ = c.ev(rep["summary"], site="report.summary")
     parts.append('<h2 class="sr-only">%s</h2>' % esc(summ))
     head = c.ev(rep["header"], site="report.header")
-    if head:
+    if head not in (None, ""):
         parts.append('<p style="margin:0 0 12px;font-size:13px;color:var(--text-secondary)">%s</p>'
                      % esc(head))
     cards = []
@@ -198,7 +198,7 @@ def render(res, inline=True, since=None, threads=()):
             marks.append('<div title="%s" style="position:absolute;top:-3px;bottom:-3px;left:%.1f%%;'
                           'border-left:2px %s %s"></div>'
                           % (esc(lab), pct(at), mk["style"], col))
-            if lab:
+            if lab not in (None, ""):
                 labelled = True
                 marks.append('<div style="position:absolute;top:16px;left:%.1f%%;transform:'
                               'translateX(-50%%);font-size:11px;color:var(--text-muted);'
@@ -210,7 +210,7 @@ def render(res, inline=True, since=None, threads=()):
             'background:var(--bg-neutral);border-radius:var(--radius)"><div style="width:%.1f%%;'
             'height:100%%;background:%s;border-radius:var(--radius)"></div>%s</div></div>'
             % (30 if labelled else 12, esc(m["label"]),
-               (" · " + esc(text)) if text else "", pct(v), m["color"], "".join(marks)))
+               (" · " + esc(text)) if text not in (None, "") else "", pct(v), m["color"], "".join(marks)))
     cols = []
     for i, col in enumerate(rep["columns"]):
         rows = (_owed_rows(c, res, owed, threads) if col["owed"]

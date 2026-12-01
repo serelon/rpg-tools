@@ -329,5 +329,138 @@ class TestReport(TickCase):
                          "26th day (twenty-sixth), sixth month, fifth year")
 
 
+class TestReviewRegressions(TickCase):
+    """One test per finding the adversarial review confirmed."""
+
+    def test_no_stop_tick_replays_without_drift(self):
+        self.pack({"traits": {"hunger": num()}, "flows": {"g": {"produce": {"hunger": 1}}},
+                   "rolls": {"bell": {"when": "hunger >= 3", "message": "m", "stop": True}}})
+        v = self.sheet("v", start({"set": "hunger", "to": 0}))
+        t = Tick(load_sheet(v), "t1", "1200-01-10", start="1200-01-01", stops=False)
+        t.run()
+        t.write()
+        self.assertEqual(check_ticks(load_sheet(v)), [])
+
+    def test_row_gained_false_and_pushed_true_the_same_day_is_owed(self):
+        self.pack({"lists": {"eggs": {}},
+                   "flows": {"warm": {"for_each": "eggs", "produce": {"entry.heat": 10}}},
+                   "rolls": {"hatch": {"scope": "list:eggs", "when": "entry.heat >= 10",
+                                       "message": "hatched", "stop": True}}})
+        for day in ("1200-01-01", "1200-01-03"):
+            name = "v" + day[-1]
+            v = self.sheet(name, [{"date": day, "effects": [
+                {"gain": "list.eggs", "id": "e1", "entry": {"heat": 0}}]}])
+            t, rep = self.tick(v, "t1", "1200-01-10", start="1200-01-01")
+            self.assertEqual([(o["date"], o["entry"]) for o in rep.owed], [(day, "e1")])
+            self.assertEqual(t.cal.date(t.end), day)
+
+    def test_second_blocked_spell_owes_again(self):
+        self.pack({"traits": {"black": num()}, "lists": {"p": {}},
+                   "flows": {"dig": {"for_each": "p", "produce": {"entry.progress": 10}}},
+                   "transitions": {"p": {"cut": {
+                       "at": 40, "when": "black >= 300", "blocked": "no black",
+                       "effects": [{"add": "black", "by": -300},
+                                   {"edit": "list.p", "id": "{id}", "by": {"progress": -40}}]}}}})
+        # held from the 4th; on the 6th the dig is set back below 40 by hand (the spell is
+        # over), so reaching 40 again on the 8th is a new blocked spell
+        v = self.sheet("v", start({"gain": "list.p", "id": "d", "entry": {"progress": 0}}) + [
+            {"date": "1200-01-06", "effects": [{"edit": "list.p", "id": "d",
+                                                "fields": {"progress": 10}}]}])
+        t, rep = self.tick(v, "t1", "1200-01-20", start="1200-01-01")
+        blocked = [o["date"] for o in rep.owed if o["roll"] == "blocked:cut"]
+        self.assertEqual(len(blocked), 2, rep.owed)  # once per blocked spell, not once ever
+
+    def test_two_transitions_on_one_field_read_it_once(self):
+        self.pack({"traits": {"a": num(), "b": num()}, "lists": {"p": {}},
+                   "flows": {"dig": {"for_each": "p", "produce": {"entry.progress": 10}}},
+                   "transitions": {"p": {
+                       "first": {"at": 10, "effects": [
+                           {"add": "a", "by": 1},
+                           {"edit": "list.p", "id": "{id}", "by": {"progress": -10}}]},
+                       "second": {"at": 10, "effects": [{"add": "b", "by": 1}]}}}})
+        v = self.sheet("v", start({"gain": "list.p", "id": "d", "entry": {"progress": 0}}))
+        self.tick(v, "t1", "1200-01-01", start="1200-01-01")
+        vals = self.values(v)[0]
+        self.assertEqual((vals["a"], vals["b"]), (1, 1))  # as the previous engine did
+
+    def tree(self, n=""):
+        self.pack({"traits": {"x": num()}, "flows": {"g": {"produce": {"x": 1}}}},
+                  name="child")
+        self.pack({"traits": {"x": num()}, "mounts": {"pod": {}},
+                   "flows": {"g": {"produce": {"x": 1}}}})
+        self.sheet("c" + n, start(), rules="child")
+        v = self.sheet("v" + n, start({"mount": "pod", "id": "c", "ref": "../c" + n}))
+        self.tick(v, "a", "1200-01-10", start="1200-01-01")
+        self.tick(v, "b", "1200-01-20")
+        return v
+
+    def test_undo_from_a_child_or_another_root_is_refused(self):
+        v = self.tree()
+        for target in (self.p("c"),):
+            with self.assertRaises(SheetError) as cm:
+                undo.plan(load_sheet(target), "1200-01-10")
+            self.assertIn("run from", str(cm.exception))
+        w = self.sheet("w", start({"mount": "pod", "id": "c", "ref": "../c"}))
+        with self.assertRaises(SheetError):
+            undo.plan(load_sheet(w), "1200-01-10")
+        self.assertEqual(len(undo.plan(load_sheet(v), "1200-01-10")["files"]), 2)
+
+    def test_undo_refuses_unloadable_child_unreadable_tick_and_unknown_source(self):
+        v = self.tree("1")
+        write_json(self.p("c1/sheet.json"), {"broken": True})
+        with self.assertRaises(SheetError) as cm:
+            undo.plan(load_sheet(v), "1200-01-10")
+        self.assertIn("can't be loaded", str(cm.exception))
+        v = self.tree("2")
+        with open(self.p("v2/history/tick-b.json"), "w") as fh:
+            fh.write("{not json")
+        with self.assertRaises(SheetError) as cm:
+            undo.plan(load_sheet(v), "1200-01-10")
+        self.assertIn("no readable end event", str(cm.exception))
+        self.assertTrue(os.path.exists(self.p("c2/history/tick-b.json")))
+        v = self.tree("3")
+        with self.assertRaises(SheetError):
+            undo.plan(load_sheet(v), "1200-01-10", ["plya"])
+
+    def test_undo_staging_failure_changes_nothing(self):
+        v = self.tree()
+        write_json(self.p("v/history/play.json"), {"source": "play", "events": [
+            {"date": "1200-01-15", "effects": [{"add": "x", "by": 1}]}]})
+        m = json.load(open(self.p("v/sheet.json")))
+        m["history"].append("history/play.json")
+        write_json(self.p("v/sheet.json"), m)
+        p = undo.plan(load_sheet(v), "1200-01-10", ["play"])
+        os.remove(self.p("v/history/play.json"))  # vanishes between plan and apply
+        with self.assertRaises(SheetError):
+            undo.apply_plan(p)
+        self.assertTrue(os.path.exists(self.p("v/history/tick-b.json")))
+        self.assertFalse(any(n.endswith(".undo-tmp") for n in os.listdir(self.p("v/history"))))
+
+    def test_resume_json_and_malformed_tick_files(self):
+        v = self.tree()
+        code, out, err = cli("tick", v, "--id", "b", "--to", "1200-01-30", "--resume", "--json")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["through"], "1200-01-20")
+        with open(self.p("v/history/tick-b.json"), "w") as fh:
+            fh.write("[1, 2]")
+        for args in (("tick", v, "--id", "b", "--to", "1200-01-30", "--resume"),
+                     ("report", v, "--since", "b")):
+            code, out, err = cli(*args)
+            self.assertEqual(code, 2, args)
+            self.assertNotIn("Traceback", err)
+
+    def test_report_shows_zero(self):
+        self.pack({"traits": {"x": num()}})
+        write_json(self.p("pack/shape.json"), {"id": "s", "groups": {}, "report": {
+            "header": "0", "meters": [{"label": "M", "value": "0", "max": "4", "text": "0",
+                                       "marks": [{"at": "1", "label": "0"}]}]}})
+        v = self.sheet("v", start())
+        code, out, err = cli("report", v, "--inline")
+        self.assertEqual(code, 0, err)
+        self.assertIn(">0</p>", out)
+        self.assertIn("M · 0", out)
+        self.assertIn('title="0"', out)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -353,15 +353,35 @@ def _occurrences(a):
     return occ
 
 
+def _tick_events(path, what):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json_loads(fh.read())
+    except (OSError, ValueError) as exc:
+        raise SheetError("%s: cannot read %s (%s)" % (what, rel(path), exc))
+    evs = data.get("events") if isinstance(data, dict) else None
+    if not isinstance(evs, list) or not all(isinstance(e, dict) for e in evs):
+        raise SheetError("%s: %s is not a history file (an object with an events array)"
+                         % (what, rel(path)))
+    return evs
+
+
 def _tick_resume(a, sheet):
     """--resume: the tick already exists → show what it wrote, change nothing."""
     path = os.path.join(sheet.dir, "history", "tick-%s.json" % a.id)
     if not os.path.exists(path):
         return None
-    with open(path, encoding="utf-8") as fh:
-        evs = json_loads(fh.read()).get("events", [])
+    evs = _tick_events(path, "--resume")
     end = next((e["tick"] for e in reversed(evs) if isinstance(e.get("tick"), dict)
                 and e["tick"].get("end")), {})
+    if a.json:
+        out(json.dumps({"tick": a.id, "resumed": True, "from": end.get("from"),
+                        "through": end.get("through"), "file": rel(path),
+                        "stopped": end.get("stopped", []), "requested": end.get("requested"),
+                        "transitions": [e for e in evs
+                                        if (e.get("tick") or {}).get("kind") == "transition"],
+                        "owed": end.get("owed", [])}, ensure_ascii=False, indent=2))
+        return 0
     L = ["tick %s already written: %s → %s (%d events in %s)" % (
         a.id, end.get("from", "?"), end.get("through", "?"), len(evs), rel(path))]
     if end.get("stopped"):
@@ -463,11 +483,7 @@ def cmd_report(a):
     since = None
     if a.since:
         path = os.path.join(sheet.dir, "history", "tick-%s.json" % a.since)
-        try:
-            with open(path, encoding="utf-8") as fh:
-                since = json_loads(fh.read()).get("events", [])
-        except (OSError, ValueError) as exc:
-            raise SheetError("--since %s: cannot read %s (%s)" % (a.since, rel(path), exc))
+        since = _tick_events(path, "--since %s" % a.since)
     out(render(res, inline=a.inline, since=since, threads=a.thread or []))
     emit_warnings(res.warnings, a.quiet)
     return 0
@@ -489,9 +505,9 @@ def cmd_undo(a):
         L.extend("  " + json.dumps(e, ensure_ascii=False) for e in f["drop"])
     if not p["files"] and not p["events"]:
         L.append("(nothing to remove)")
+    out("\n".join(L))  # printed before anything is removed: the transcript is the backup
     if not a.dry_run:
         undo.apply_plan(p)
-    out("\n".join(L))
     return 0
 
 

@@ -475,8 +475,8 @@ bookkeeping between sessions: stores growing and spoiling, cohorts maturing, wag
 burning. Three rules:
 
 - **Stored as paid.** The written numbers are the truth. A later change to the ledger or the
-  pack never rewrites an old tick; `validate --ticks` replays every tick and warns
-  `tick-drift` where the flows would now give something else (re-tick, or let it stand).
+  pack never rewrites an old tick; `validate --ticks` replays every tick (to its recorded end,
+  stops or not) and warns `tick-drift` where the flows would now give something else (re-tick, or let it stand).
 - **The tick never rolls dice.** It reports the rolls that came due, with their day, and
   keeps going. Roll them afterwards and write the results as events.
 - **One file per tick per ledger.** Retracting a tick = deleting `history/tick-ID.json` in
@@ -567,12 +567,13 @@ burning. Three rules:
   it fires again the next time the field crosses `at`.
 - **Guarded transitions:** `"when": EXPR` gates the firing. While it is false the field is
   held at `at` and the row carries `held_<transition>: true` (so it survives tick
-  boundaries); `"blocked": TEXT` is owed once per blocked spell; it fires on the first day
-  the guard opens.
+  boundaries); `"blocked": TEXT` is owed once per blocked spell (a spell ends when it fires
+  or when the field drops back below `at`); it fires on the first day the guard opens.
 - A **roll** is owed on each day its `when` turns true (not again while it stays true);
   `scope: "list:NAME"` checks each entry. What counts as "already true" is read at the end
-  of the day before the tick, and a row that first appears with its condition already true
-  is not a change (a long-grown brood gained mid-ledger doesn't owe "emerged").
+  of the day before the tick; a row new on a day (a ledger gain) is read before that day's
+  flows, so one gained already true is not a change (a long-grown brood gained mid-ledger
+  doesn't owe "emerged") but one the day's flows push true is.
 - **Stops:** `"stop": true` on a roll or a transition (its roll or blocked text) ends the
   tick at the end of that day, for the whole tree. The end event records `stopped` and the
   `requested` end; occurrences after the stop aren't fired and are reported. Decide, write
@@ -624,9 +625,14 @@ A rerolled turn leaves the discarded turn's writes on disk. Three tools:
 - `sheet.py undo SHEET --after D [--source S ...] [--dry-run]` removes, over the sheet and
   every sheet ever mounted under it, the named sources' events dated after D (an event's
   date counts from the start of its period) and every tick file whose tick started after D.
-  A tick that started on or before D and ran past it is a conflict: nothing is removed
-  anywhere (undo to before its start). Every removed event is printed in full, so the
-  transcript is the backup. This is the deliberate exception to "writers only append".
+  Any of these is a **conflict**, and a conflict removes nothing anywhere: a tick that
+  started on or before D and ran past it (undo to before its start); a tick file with no
+  readable end event; a tick another sheet ran (each tick's end event records the sheet that
+  ran it; undo from there so the whole tick goes); a mounted sheet that fails to load. A
+  `--source` no sheet in the tree has is an error. The plan, with every removed event in
+  full, is printed **before** anything is removed, so the transcript is the backup; files
+  are staged first, so a failure while staging changes nothing. This is the deliberate
+  exception to "writers only append".
 
 ### Report
 
