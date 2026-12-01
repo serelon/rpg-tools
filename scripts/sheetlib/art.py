@@ -43,8 +43,8 @@ STYLE_PROPS = {"fill", "fill-opacity", "fill-rule", "stroke", "stroke-width", "s
                "mask-type", "word-spacing", "text-decoration"}
 _FUNC = re.compile(r"(?<![A-Za-z-])([A-Za-z-]*)\s*\(")  # each identifier scanned once
 _WS = "[ \\t\\n\\r\\f]*"  # CSS whitespace only (Python's \\s also matches U+00A0 and friends)
-_URL = re.compile(r"url\(" + _WS + r"(['\"]?)#[A-Za-z_][\w.-]*\1" + _WS + r"\)", re.I | re.A)
-_REF = re.compile(r"url\(" + _WS + r"(['\"]?)#([A-Za-z_][\w.-]*)\1" + _WS + r"\)", re.I | re.A)
+_URL = re.compile(r"url\(" + _WS + r"(['\"]?)#[A-Za-z_][\w.-]*\1" + _WS + r"\)", re.I)  # \w as in the href check: ids may be non-ASCII
+_REF = re.compile(r"url\(" + _WS + r"(['\"]?)#([A-Za-z_][\w.-]*)\1" + _WS + r"\)", re.I)  # \w as in the href check: ids may be non-ASCII
 
 
 def safe_value(v):

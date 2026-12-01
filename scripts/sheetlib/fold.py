@@ -202,6 +202,9 @@ class StateEnv(Env):
             raise ExprError("list fields refer to list (cycle)")
         self._listbusy = True
         self._listpartial = view = {}
+        # the build reads only earlier lists, never the caller's derived chain: a derived that
+        # triggered it is not a cycle when a list field reads it again
+        saved, self._stack = self._stack, []
         try:
             names = list(self.m.lists) + [n for n in self.state.lists if n not in self.m.lists]
             for lname in names:
@@ -217,6 +220,7 @@ class StateEnv(Env):
                     rows.append(flat)
                 view[lname] = rows
         finally:
+            self._stack = saved
             self._listbusy = False
             self._listpartial = {}
         self._fresh()

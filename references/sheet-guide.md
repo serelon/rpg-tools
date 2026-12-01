@@ -356,7 +356,7 @@ gives the position.
 | `bits(n)` | number of set bits in a non-negative whole number (`bits(254)` = 7) |
 | `lowbit(x)` | the lowest set bit as a value (`lowbit(12)` = 4; 0 → 0) |
 | `bmissing(mask, full)` | the bits of `full` not in `mask`; with `lowbit`, "the lowest missing piece": `lowbit(bmissing(entry.sealer, 255))` |
-| `fmt(template, a, b, …)` | text: each `{}` prints the next value rounded to a whole number, `{.1}` to one decimal; `None` → `-`, booleans → yes/no; at most 500 characters |
+| `fmt(template, a, b, …)` | text: each `{}` prints the next value rounded to a whole number (halves away from zero, as report numbers are), `{.1}` to one decimal; `None` → `-`, booleans → yes/no; at most 500 characters |
 | `date(n)` | a day number shown through the calendar's `format` |
 | `today()` | day number of the resolve date (the end of `--at`, else the latest event; during a tick, the day being simulated) |
 | `day(date)` | day number of a date string: `today() - day(entry.laid)` is an age in days |
@@ -563,7 +563,11 @@ burning. Three rules:
   "burn": {"consume": {"exotic": "occ.hulls * 5"}, "produce": {"mount.ship.journey.strain": "occ.distance"}}}}}
 ```
 
-- A **transition** fires on the day an entry field (default `progress`) crosses its `at`.
+- A **transition** fires on the day an entry field (default `progress`) crosses its `at`:
+  below it at the end of the day before (field and `at` as they were then), at or past it
+  now. So a ledger edit that jumps the field past `at`, or moves `at` under the field,
+  crosses too. Thresholds compare to 1e-6, the precision tick files store fractions at, so
+  a tick split at a stop crosses on the same day as one unbroken run.
   Its effects are written as their own event dated that day; `{field}` in any string is the
   entry's field (computed list fields included) and `{_date}` the day's date;
   `by_expr`/`to_expr` are expressions (local `entry`). Its `roll` is owed. Effects may
@@ -637,8 +641,10 @@ A rerolled turn leaves the discarded turn's writes on disk. Three tools:
   Any of these is a **conflict**, and a conflict removes nothing anywhere: a tick that
   started on or before D and ran past it (undo to before its start); a tick file with no
   readable end event; a tick another sheet ran (each tick's end event records the sheet that
-  ran it; undo from there so the whole tick goes); a mounted sheet that fails to load. A
-  `--source` no sheet in the tree has is an error. The plan, with every removed event in
+  ran it; undo from there so the whole tick goes); a mounted sheet that fails to load; a
+  history file the loader had to skip (unreadable JSON). A `--source` no sheet in the tree
+  has is an error, and so is a `tick-...` one (ticks go by `--after` alone). `tick` likewise
+  refuses while any history file in the tree is unreadable. The plan, with every removed event in
   full, is printed **before** anything is removed, so the transcript is the backup; files
   are staged first, so a failure while staging changes nothing. This is the deliberate
   exception to "writers only append". Ticks written before ticks recorded their root
@@ -690,7 +696,8 @@ Blocks use it by name, or as `{"use": NAME, "vars": {"k": EXPR}, "width": N, "he
 - `"art"` on a card (a small figure; `{value}` is the card's value), on a column (in place
   of the icon), on a meter (drawn **instead of** the bar, with `{value}`, `{max}` and `{pct}`
   0-100 filled in: a pack shape can fill like a gauge, e.g. `<rect width="{pct}" ...>` in a
-  `viewBox="0 0 100 10"`).
+  `viewBox="0 0 100 10"`; its marks still draw over the art, at the same share of its
+  width).
 
 `{name}` placeholders in attribute values and text take the vars (escaped). Art is
 sanitised at load by an allowlist: drawing elements only (`svg g path rect circle ellipse
