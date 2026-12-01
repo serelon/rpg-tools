@@ -48,7 +48,7 @@ A campaign can add a houserule file that `extends` the pack and patches a number
 - **Reserved** (never a trait's first segment, derived key, class, list or span name):
   `current target key id entry value index list span_years span_open span_note span_id
   mount mounts occ child` and the builtin names `sum count min max table catalog clamp if _if
-  round floor ceil abs rank get today day all any has span_open select bor bits lowbit bmissing fmt date`. `base`/`effective` (output fields) and `modifiers`/`tallies` (rules keys) are held
+  round floor ceil abs rank get today day all any has span_open select bor bits lowbit bmissing fmt date sqrt match`. `base`/`effective` (output fields) and `modifiers`/`tallies` (rules keys) are held
   for a later modifier layer; a non-empty `modifiers`/`tallies` just produces a
   `reserved-unimplemented` notice.
 
@@ -127,7 +127,10 @@ is an expression; `cost` prices a `gain` (local `entry`); `catalog` joins an ent
 to a catalog entry (name/text/levels); `fields` are computed per entry (local `entry`) and
 visible everywhere, including projections (and to flows, rolls and transitions). They are
 evaluated in declaration order, and each sees the ones before it as `entry.NAME`
-(`age` → `eff_age` → `stage`); a field that reads a later one gets `None`:
+(`age` → `eff_age` → `stage`); a field that reads a later one gets `None`. A list field may
+read **lists declared before its own** (already built), so `match` + `select` gives a group-by
+(`zones.crop = sum(select(list.rooms[*].crop, match(list.rooms[*].zone, entry.id)))`); reading its own
+list or a later one is a cycle (`None`, with a warning):
 
 ```json
 "lists": {"gear": {"name": "Gear", "fields": {"load": "entry.weight * entry.qty"}}},
@@ -348,6 +351,8 @@ gives the position.
 | `all(xs)`, `any(xs)` | truth of every / some item (`all([])` is true) |
 | `select(xs, flags)` | the items of `xs` whose matching flag is truthy: `sum(select(list.gear[*].w, list.gear[*].big))` is a filtered sum |
 | `bor(xs)` | bitwise OR of non-negative whole numbers in a list or object's values; `None` skipped (an entry without the field projects as `None`); empty → 0. For bitmasks: `bor(select(list.crew[*].pieces, list.crew[*].on_duty))` pools what a group covers |
+| `match(xs, v)` | a list of flags, true where an item equals `v`: with `select`, a group-by: `sum(select(list.rooms[*].crop, match(list.rooms[*].district, entry.id)))` |
+| `sqrt(x)` | square root of a non-negative number |
 | `bits(n)` | number of set bits in a non-negative whole number (`bits(254)` = 7) |
 | `lowbit(x)` | the lowest set bit as a value (`lowbit(12)` = 4; 0 → 0) |
 | `bmissing(mask, full)` | the bits of `full` not in `mask`; with `lowbit`, "the lowest missing piece": `lowbit(bmissing(entry.sealer, 255))` |

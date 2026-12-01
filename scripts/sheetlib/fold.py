@@ -120,6 +120,7 @@ class StateEnv(Env):
         self._stack = []
         self._listview = None
         self._listbusy = False
+        self._listpartial = {}
         self.evaluator = Evaluator(self)
 
     def _fresh(self):
@@ -160,6 +161,12 @@ class StateEnv(Env):
             if n == 1 and k in m.classes:
                 return self.class_dict(k), 1
             if n == 1 and k == "list":
+                if self._listbusy:
+                    # a list field may read lists declared before its own (already built)
+                    if len(segs) < 2 or segs[1] not in self._listpartial:
+                        raise ExprError("list fields refer to list (cycle): a list field can read only "
+                                        "lists declared before its own")
+                    return self._listpartial, 1
                 return self.list_view(), 1
         raise ExprError("unknown name %s" % ".".join(segs))
 
@@ -183,7 +190,8 @@ class StateEnv(Env):
         finally:
             self._stack.pop()
         self._fresh()
-        self._derived[key] = val
+        if not self._listbusy:  # mid-build values saw a partial list view: never cache them
+            self._derived[key] = val
         return val
 
     def list_view(self):
@@ -193,8 +201,8 @@ class StateEnv(Env):
         if self._listbusy:
             raise ExprError("list fields refer to list (cycle)")
         self._listbusy = True
+        self._listpartial = view = {}
         try:
-            view = {}
             names = list(self.m.lists) + [n for n in self.state.lists if n not in self.m.lists]
             for lname in names:
                 ld = self.m.lists.get(lname) or {}
@@ -210,6 +218,7 @@ class StateEnv(Env):
                 view[lname] = rows
         finally:
             self._listbusy = False
+            self._listpartial = {}
         self._fresh()
         self._listview = view
         return view
