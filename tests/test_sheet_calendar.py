@@ -77,6 +77,18 @@ class TestPureBuiltins(unittest.TestCase):
         with self.assertRaises(ExprError):
             evx("select([1], [1, 2])")
 
+    def test_sqrt(self):
+        self.assertEqual(evx("sqrt(16)"), 4)
+        self.assertAlmostEqual(evx("sqrt(2)"), 1.41421356, places=6)
+        for bad in ("sqrt(-1)", "sqrt('x')", "sqrt(None)"):
+            with self.assertRaises(ExprError, msg=bad):
+                evx(bad)
+
+    def test_match(self):
+        self.assertEqual(evx("match(['a', 'b', 'a'], 'a')"), [True, False, True])
+        self.assertEqual(evx("count(select([1, 2, 3], match(['q', 'r', 'q'], 'q')))"), 2)
+        self.assertEqual(evx("match([], 'a')"), [])
+
     def test_bor_and_bits(self):
         self.assertEqual(evx("bor([108, 3, None])"), 111)
         self.assertEqual(evx("bor([])"), 0)

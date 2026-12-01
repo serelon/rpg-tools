@@ -28,7 +28,7 @@ BUILTINS = frozenset([
     "sum", "count", "min", "max", "table", "catalog", "clamp", "if", "_if",
     "round", "floor", "ceil", "abs", "rank", "get",
     "today", "day", "all", "any", "has", "span_open", "select", "bor", "bits", "lowbit", "bmissing",
-    "fmt", "date",
+    "fmt", "date", "sqrt", "match",
 ])
 
 # Names that may never be a trait key's first segment, derived key, class,
@@ -603,6 +603,15 @@ class Evaluator:
             if isinstance(args[0], bool) or not is_number(args[0]):
                 raise ExprError("date() needs a day number")
             return self.env.date_text(int(args[0]))
+        if name == "sqrt":
+            need(1)
+            x = _num(args[0], "sqrt()")
+            if x < 0:
+                raise ExprError("sqrt() of a negative number")
+            return math.sqrt(x)
+        if name == "match":
+            need(2)
+            return [x == args[1] for x in _items(args[0], "match")]
         if name == "select":
             need(2)
             xs, flags = _items(args[0], "select"), _items(args[1], "select")
