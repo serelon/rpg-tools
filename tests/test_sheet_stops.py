@@ -1238,3 +1238,29 @@ class TestNightRound3(TickCase):
                            input=b'\xef\xbb\xbf{"date":"1200-01-02","effects":[{"add":"x","by":5}]}',
                            capture_output=True, timeout=60)
         self.assertEqual(p.returncode, 0, p.stderr)
+
+
+class TestNightRound4(TickCase):
+    def _pack(self):
+        self.pack({"traits": {"x": num()}, "mounts": {"kid": {}},
+                   "flows": {"g": {"produce": {"x": 1}}}})
+
+    def test_child_mounted_mid_tick_after_ticking_alone_refuses(self):
+        self._pack()
+        kid = self.sheet("kid", start({"set": "x", "to": 0}))
+        mom = self.sheet("mom", start({"set": "x", "to": 0}) + [{"date": "1200-01-15", "effects": [
+            {"mount": "kid", "id": "k", "ref": "../kid"}]}])
+        self.tick(mom, "t1", "1200-01-10", start="1200-01-01")
+        self.tick(kid, "solo", "1200-01-20", start="1200-01-01")
+        with self.assertRaises(SheetError):
+            Tick(load_sheet(mom), "t2", "1200-01-31")
+
+    def test_undo_keeps_a_childs_own_same_named_tick(self):
+        self._pack()
+        kid = self.sheet("kid", start({"set": "x", "to": 0}))
+        mom = self.sheet("mom", start({"set": "x", "to": 0}) + [{"date": "1200-03-01", "effects": [
+            {"mount": "kid", "id": "k", "ref": "../kid"}]}])
+        self.tick(kid, "m2", "1200-02-28", start="1200-02-01")
+        self.tick(mom, "m2", "1200-02-28", start="1200-02-01")
+        with self.assertRaises(SheetError):
+            undo.plan(load_sheet(mom), "1200-01-31")

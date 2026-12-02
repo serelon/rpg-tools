@@ -379,7 +379,8 @@ class Tick:
         # a mounted sheet that ticked on its own past our start would be ticked twice; one
         # that is unmounted by then is a free sheet and sits the tree tick out
         ahead = [(sim, d) for sim, d in per.items() if sim is not self.root
-                 and d >= self.start and self.root.attached(sim, self.start)]
+                 and d >= self.start and any(self.root.attached(sim, day)
+                                             for day in range(self.start, min(d, self.end) + 1))]
         if ahead:
             raise TickError("%s ticked on its own through %s, past %s's start %s: undo that "
                             "tick from %s first" % (
