@@ -43,8 +43,8 @@ STYLE_PROPS = {"fill", "fill-opacity", "fill-rule", "stroke", "stroke-width", "s
                "mask-type", "word-spacing", "text-decoration"}
 _FUNC = re.compile(r"(?<![A-Za-z-])([A-Za-z-]*)\s*\(")  # each identifier scanned once
 _WS = "[ \\t\\n\\r\\f]*"  # CSS whitespace only (Python's \\s also matches U+00A0 and friends)
-_URL = re.compile(r"url\(" + _WS + r"(['\"]?)#[A-Za-z_][\w.-]*\1" + _WS + r"\)", re.I | re.A)
-_REF = re.compile(r"url\(" + _WS + r"(['\"]?)#([A-Za-z_][\w.-]*)\1" + _WS + r"\)", re.I | re.A)
+_URL = re.compile(r"url\(" + _WS + r"(['\"]?)#[A-Za-z_][\w.-]*\1" + _WS + r"\)", re.I)  # \w as in the href check: ids may be non-ASCII
+_REF = re.compile(r"url\(" + _WS + r"(['\"]?)#([A-Za-z_][\w.-]*)\1" + _WS + r"\)", re.I)  # \w as in the href check: ids may be non-ASCII
 
 
 def safe_value(v):
@@ -123,11 +123,20 @@ def _clean(el):
         else:
             _clean(child)
     for k in list(el.attrib):
-        _check_attr(el, k, el.attrib[k])
+        _check_attr(el, k, el.attrib[k], template=True)
 
 
-def _check_attr(el, k, v):
-    """Keep, rewrite (style) or drop one attribute."""
+def _check_attr(el, k, v, template=False):
+    """Keep, rewrite (style) or drop one attribute. ``template``: at load, ``{name}``
+    placeholders are checked as a neutral word (and kept); render checks the filled value."""
+    if template and _VAR.search(v):
+        probe = _VAR.sub("v", v)
+        if probe != v:
+            tmp = ET.Element("x", {k: probe})
+            _check_attr(tmp, k, probe)
+            if tmp.get(k) is None:
+                del el.attrib[k]
+            return
     local = _local(k)
     name = local.lower()
     if name.startswith("on") or (k.startswith("{") and not k.startswith("{%s}" % XLINK)):
@@ -167,8 +176,12 @@ def render(root, prefix, vars_=None, width=None, height=None):
             name = _local(k)
             if name == "id":
                 n.set(k, "%s-%s" % (prefix, v))
-            elif name == "href" and v[1:] in ids:
-                n.set(k, "#%s-%s" % (prefix, v[1:]))
+            elif name == "href":
+                v = fill(v)  # filled first, so href="#{sym}" finds (and prefixes) its symbol
+                if v[1:] in ids:
+                    n.set(k, "#%s-%s" % (prefix, v[1:]))
+                else:
+                    _check_attr(n, k, v)
             else:
                 _check_attr(n, k, fill(v))  # a filled-in value is checked like pack art
         if n.text:

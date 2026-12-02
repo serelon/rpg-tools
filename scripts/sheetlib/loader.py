@@ -52,7 +52,7 @@ def json_load(fh):
 
 def read_json(path, what="file"):
     try:
-        with open(path, encoding="utf-8") as fh:
+        with open(path, encoding="utf-8-sig") as fh:
             return json_load(fh)
     except FileNotFoundError:
         raise SheetError("missing %s: %s" % (what, path))
@@ -668,20 +668,26 @@ def load_history_file(path, index, base_dir):
     warnings = []
     events = []
     try:
-        with open(path, encoding="utf-8") as fh:
+        with open(path, encoding="utf-8-sig") as fh:  # an editor's BOM is not an error
             data = json_load(fh)
     except (OSError, ValueError) as exc:  # JSONDecodeError is a ValueError
-        warnings.append({"code": "invalid-event",
+        warnings.append({"code": "invalid-event", "unreadable": True,
                          "message": "%s: unreadable history file (%s); skipped" % (rel, exc)})
         data = None
     if data is not None:
         if isinstance(data, dict) and isinstance(data.get("events"), list):
             events = data["events"]
         else:
-            warnings.append({"code": "invalid-event",
+            warnings.append({"code": "invalid-event", "unreadable": True,
                              "message": "%s: history file must be an object with an "
                                         "events array; skipped" % rel})
     return HistoryFile(path, stem, index, events, rel), warnings
+
+
+def unreadable(sheet):
+    """Messages for history files the loader had to skip whole (writers must refuse: a tick
+    or undo on a partial ledger writes, or removes, the wrong thing)."""
+    return [w["message"] for w in sheet.file_warnings if w.get("unreadable")]
 
 
 def load_sheet(path):

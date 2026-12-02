@@ -285,9 +285,9 @@ def cmd_event(a):
     writer.glob_guard(sheet, a.source)
     try:
         if a.file == "-":
-            text = sys.stdin.buffer.read().decode("utf-8")
+            text = sys.stdin.buffer.read().decode("utf-8-sig")
         else:
-            with open(a.file, encoding="utf-8") as fh:
+            with open(a.file, encoding="utf-8-sig") as fh:
                 text = fh.read()
         data = json_loads(text)
     except (OSError, ValueError) as exc:
@@ -332,7 +332,7 @@ def _occurrences(a):
     occ = [parse_occur(x) for x in a.occur or []]
     if a.itinerary:
         try:
-            with open(a.itinerary, encoding="utf-8") as fh:
+            with open(a.itinerary, encoding="utf-8-sig") as fh:
                 data = json_loads(fh.read())
         except (OSError, ValueError) as exc:
             raise SheetError("cannot read itinerary %s: %s" % (a.itinerary, exc))
@@ -355,7 +355,7 @@ def _occurrences(a):
 
 def _tick_events(path, what):
     try:
-        with open(path, encoding="utf-8") as fh:
+        with open(path, encoding="utf-8-sig") as fh:
             data = json_loads(fh.read())
     except (OSError, ValueError) as exc:
         raise SheetError("%s: cannot read %s (%s)" % (what, rel(path), exc))
@@ -363,7 +363,22 @@ def _tick_events(path, what):
     if not isinstance(evs, list) or not all(isinstance(e, dict) for e in evs):
         raise SheetError("%s: %s is not a history file (an object with an events array)"
                          % (what, rel(path)))
-    return evs
+    out_ = []
+    for e in evs:  # a hand-edited tick file: odd metadata is shown as none, not a traceback
+        t = e.get("tick")
+        if t is not None:
+            e = dict(e)
+            if isinstance(t, dict):
+                t = dict(t)
+                for k in ("owed", "stopped"):
+                    if k in t:
+                        t[k] = [o for o in t[k] if isinstance(o, dict)] \
+                            if isinstance(t[k], list) else []
+                e["tick"] = t
+            else:
+                del e["tick"]
+        out_.append(e)
+    return out_
 
 
 def _tick_resume(a, sheet):
@@ -386,7 +401,7 @@ def _tick_resume(a, sheet):
         a.id, end.get("from", "?"), end.get("through", "?"), len(evs), rel(path))]
     if end.get("stopped"):
         L.append("stopped early (asked for %s): %s" % (end.get("requested"), "; ".join(
-            "%s%s" % (o["roll"], " [%s]" % o["entry"] if o.get("entry") else "")
+            "%s%s" % (o.get("roll"), " [%s]" % o["entry"] if o.get("entry") else "")
             for o in end["stopped"])))
     for e in evs:
         if isinstance(e.get("tick"), dict) and e["tick"].get("kind") == "transition":
@@ -394,9 +409,9 @@ def _tick_resume(a, sheet):
     if end.get("owed"):
         L.append("rolls owed:")
         for o in end["owed"]:
-            L.append("  %s  %s%s: %s" % (o["date"], o["roll"],
+            L.append("  %s  %s%s: %s" % (o.get("date"), o.get("roll"),
                                          " [%s]" % o["entry"] if o.get("entry") else "",
-                                         o["message"]))
+                                         o.get("message")))
     out("\n".join(L))
     return 0
 

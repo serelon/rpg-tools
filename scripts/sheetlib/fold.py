@@ -27,6 +27,13 @@ MAX_STEPS = 1000
 
 # ------------------------------------------------------------------ sinks
 
+
+def _plus(a, b):
+    """a + b, with float noise cut at 9 places: tick checkpoints add 6-place deltas, and a
+    stock they empty must fold to 0, not 1e-13 (which reads as "black > 0")."""
+    r = a + b
+    return round(r, 9) if isinstance(r, float) else r
+
 class Sink:
     """Collects warnings; ``expr-error`` deduped by site + message."""
 
@@ -202,6 +209,9 @@ class StateEnv(Env):
             raise ExprError("list fields refer to list (cycle)")
         self._listbusy = True
         self._listpartial = view = {}
+        # the build reads only earlier lists, never the caller's derived chain: a derived that
+        # triggered it is not a cycle when a list field reads it again
+        saved, self._stack = self._stack, []
         try:
             names = list(self.m.lists) + [n for n in self.state.lists if n not in self.m.lists]
             for lname in names:
@@ -217,6 +227,7 @@ class StateEnv(Env):
                     rows.append(flat)
                 view[lname] = rows
         finally:
+            self._stack = saved
             self._listbusy = False
             self._listpartial = {}
         self._fresh()
@@ -823,7 +834,7 @@ class Folder:
             new = vals[new_idx]
         else:
             base = cur if is_number(cur) else 0
-            new = base + by
+            new = _plus(base, by)
             if t == "rating":
                 new = int(new)
                 if by > 0 and not ev.kind:
@@ -917,7 +928,7 @@ class Folder:
                     self._bad(ev, "edit %s %s: by on non-number field %s" % (target, eff["id"], k),
                               target)
                     continue
-                e.data[k] = normalise((cur or 0) + d)
+                e.data[k] = normalise(_plus(cur or 0, d))
             if ev.ref not in e.refs:
                 e.refs.append(ev.ref)
             self.state.bump()

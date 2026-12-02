@@ -351,12 +351,12 @@ gives the position.
 | `all(xs)`, `any(xs)` | truth of every / some item (`all([])` is true) |
 | `select(xs, flags)` | the items of `xs` whose matching flag is truthy: `sum(select(list.gear[*].w, list.gear[*].big))` is a filtered sum |
 | `bor(xs)` | bitwise OR of non-negative whole numbers in a list or object's values; `None` skipped (an entry without the field projects as `None`); empty → 0. For bitmasks: `bor(select(list.crew[*].pieces, list.crew[*].on_duty))` pools what a group covers |
-| `match(xs, v)` | a list of flags, true where an item equals `v`: with `select`, a group-by: `sum(select(list.rooms[*].crop, match(list.rooms[*].district, entry.id)))` |
+| `match(xs, v)` | a list of flags, true where an item equals `v` (a number matches its text, so `--set zone=2` finds id `"2"`): with `select`, a group-by: `sum(select(list.rooms[*].crop, match(list.rooms[*].district, entry.id)))` |
 | `sqrt(x)` | square root of a non-negative number |
 | `bits(n)` | number of set bits in a non-negative whole number (`bits(254)` = 7) |
 | `lowbit(x)` | the lowest set bit as a value (`lowbit(12)` = 4; 0 → 0) |
 | `bmissing(mask, full)` | the bits of `full` not in `mask`; with `lowbit`, "the lowest missing piece": `lowbit(bmissing(entry.sealer, 255))` |
-| `fmt(template, a, b, …)` | text: each `{}` prints the next value rounded to a whole number, `{.1}` to one decimal; `None` → `-`, booleans → yes/no; at most 500 characters |
+| `fmt(template, a, b, …)` | text: each `{}` prints the next value rounded to a whole number (halves away from zero, as report numbers are), `{.1}` to one decimal; `None` → `-`, booleans → yes/no; at most 500 characters |
 | `date(n)` | a day number shown through the calendar's `format` |
 | `today()` | day number of the resolve date (the end of `--at`, else the latest event; during a tick, the day being simulated) |
 | `day(date)` | day number of a date string: `today() - day(entry.laid)` is an age in days |
@@ -563,7 +563,14 @@ burning. Three rules:
   "burn": {"consume": {"exotic": "occ.hulls * 5"}, "produce": {"mount.ship.journey.strain": "occ.distance"}}}}}
 ```
 
-- A **transition** fires on the day an entry field (default `progress`) crosses its `at`.
+- A **transition** fires on the day an entry field (default `progress`; a stored field, not
+  a computed list field) crosses its `at`: below it at the end of the day before (field
+  and `at` as they were then) or at dawn, at or past it now, on a row the day's flows
+  moved (or a held one). So a ledger edit that jumps a worked field past `at`, or moves
+  `at` under it, crosses too; a hand edit on a row no flow works (`"status": "done",
+  "progress": 40`) is the GM's own resolution and fires nothing. Thresholds compare to
+  1e-6, the precision tick files store fractions at, so a tick split at a stop crosses on
+  the same day as one unbroken run. A row retired and gained again is a new row.
   Its effects are written as their own event dated that day; `{field}` in any string is the
   entry's field (computed list fields included) and `{_date}` the day's date;
   `by_expr`/`to_expr` are expressions (local `entry`). Its `roll` is owed. Effects may
@@ -602,7 +609,8 @@ sheet.py tick fleet --id voyage1 --to 2853-03-02 \
     --occur jump@2853-02-18:distance=9,lane=charted --itinerary voyage.json
 ```
 
-- `--from` is the first simulated day (needed only for a sheet's first tick); `--to` the
+- `--from` is the first simulated day (needed only for a sheet's first tick, and never
+  later than the day after its last tick: a gap is refused); `--to` the
   last (a month means its last day). The itinerary file is `[{"occur", "date", "params"}]`.
 - A day, in order: the ledger's own events dated that day are applied (session events in
   the middle of a skip count) → capacities reset → occurrences → flows (children's first)
@@ -637,8 +645,12 @@ A rerolled turn leaves the discarded turn's writes on disk. Three tools:
   Any of these is a **conflict**, and a conflict removes nothing anywhere: a tick that
   started on or before D and ran past it (undo to before its start); a tick file with no
   readable end event; a tick another sheet ran (each tick's end event records the sheet that
-  ran it; undo from there so the whole tick goes); a mounted sheet that fails to load. A
-  `--source` no sheet in the tree has is an error. The plan, with every removed event in
+  ran it; undo from there so the whole tick goes); a mounted sheet that fails to load; a
+  history file the loader had to skip (unreadable JSON). A `--source` no sheet in the tree
+  has is an error, and so is a `tick-...` one (ticks go by `--after` alone). `tick` likewise
+  refuses while any history file in the tree is unreadable, and a tree tick refuses while
+  a mounted sheet has ticked on its own past the sheet it runs from (it would skip that
+  sheet's days). The plan, with every removed event in
   full, is printed **before** anything is removed, so the transcript is the backup; files
   are staged first, so a failure while staging changes nothing. This is the deliberate
   exception to "writers only append". Ticks written before ticks recorded their root
@@ -690,9 +702,12 @@ Blocks use it by name, or as `{"use": NAME, "vars": {"k": EXPR}, "width": N, "he
 - `"art"` on a card (a small figure; `{value}` is the card's value), on a column (in place
   of the icon), on a meter (drawn **instead of** the bar, with `{value}`, `{max}` and `{pct}`
   0-100 filled in: a pack shape can fill like a gauge, e.g. `<rect width="{pct}" ...>` in a
-  `viewBox="0 0 100 10"`).
+  `viewBox="0 0 100 10"`; its marks still draw over the art, at the same share of its
+  width).
 
-`{name}` placeholders in attribute values and text take the vars (escaped). Art is
+`{name}` placeholders (lowercase names; other var names are refused at load) in attribute
+values and text take the vars (escaped); `url(#{name})` and `href="#{name}"` pick an
+internal id by state, and the filled value is checked again. Art is
 sanitised at load by an allowlist: drawing elements only (`svg g path rect circle ellipse
 line polyline polygon text tspan title desc defs linearGradient radialGradient stop
 clipPath mask pattern symbol use marker`); `script`, `foreignObject`, `image`, `a`, `style`

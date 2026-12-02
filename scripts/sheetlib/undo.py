@@ -68,6 +68,10 @@ def plan(sheet, after, sources=()):
     cut = cal.day(after, end=True)
     sheets, conflicts = tree(sheet)
     out = {"after": after, "files": [], "events": [], "conflicts": conflicts}
+    from .loader import unreadable
+    for s in sheets:
+        for m in unreadable(s):
+            conflicts.append("%s: %s (undo can't see what it holds)" % (s.id, m))
     found = set()
     for s in sheets:
         for hf in s.history:
@@ -95,7 +99,11 @@ def plan(sheet, after, sources=()):
                                                 "sheet that ran it" % (s.id, hf.rel))
                         continue
                 ran_by = os.path.realpath(os.path.join(s.dir, root))
-                if ran_by != os.path.realpath(sheet.dir):
+                # a stored path goes stale when a folder moves: the undo sheet's own part of
+                # the same tick, run from itself, settles who ran it
+                own = root not in (None, ".") and any(h.stem == hf.stem and (_end(h) or {}).get("root") in (None, ".")
+                          for h in sheet.history)
+                if ran_by != os.path.realpath(sheet.dir) and not own:
                     out["conflicts"].append("%s: %s was run from %s; undo from there so the "
                                             "whole tick goes" % (s.id, hf.rel, root))
                     continue
@@ -109,6 +117,10 @@ def plan(sheet, after, sources=()):
                 if drop:
                     out["events"].append({"sheet": s.id, "path": hf.path, "keep": keep,
                                           "drop": drop})
+    ticks = [x for x in sources if x.startswith("tick-")]
+    if ticks:
+        raise SheetError("undo: %s: tick files aren't sources; a tick goes whole by --after alone "
+                         "(undo after the day before it started)" % ", ".join(ticks))
     missing = [x for x in sources if x not in found]
     if missing:
         raise SheetError("undo: no history file %s in this sheet or its mounts"
@@ -124,7 +136,7 @@ def apply_plan(p):
     staged = []
     try:
         for f in p["events"]:
-            with open(f["path"], encoding="utf-8") as fh:
+            with open(f["path"], encoding="utf-8-sig") as fh:
                 data = json_load(fh)
             data["events"] = f["keep"]
             tmp = f["path"] + ".undo-tmp"

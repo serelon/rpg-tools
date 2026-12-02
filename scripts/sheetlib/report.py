@@ -24,7 +24,7 @@ import json
 import os
 
 from . import art as artlib
-from .expr import SheetError, compile_slot, is_number, normalise
+from .expr import SheetError, compile_slot, is_number, normalise, round_half
 
 TONES = ("success", "warning", "danger", "accent")
 _CARD = ("label", "value", "sub", "tone", "art")
@@ -119,6 +119,10 @@ def _art_ref(v, site, names):
     vs = v.get("vars") or {}
     if not isinstance(vs, dict):
         raise SheetError("%s.vars must be an object" % site)
+    bad = [k for k in vs if not artlib._VAR.fullmatch("{%s}" % k)]
+    if bad:  # the art's {name} placeholders are lowercase: these could never fill
+        raise SheetError("%s.vars: %s: names are lowercase letters, digits and _"
+                         % (site, ", ".join(sorted(map(str, bad)))))
     return {"use": v["use"], "width": v.get("width"), "height": v.get("height"),
             "vars": {k: compile_slot(x, "%s.vars.%s" % (site, k)) for k, x in vs.items()}}
 
@@ -140,9 +144,9 @@ def load_art(report, shape_files):
                     break
             path = os.path.normpath(os.path.join(base or ".", val))
             try:
-                with open(path, encoding="utf-8") as fh:
+                with open(path, encoding="utf-8-sig") as fh:
                     text = fh.read(artlib.MAX_BYTES + 1)
-            except OSError as exc:
+            except (OSError, ValueError) as exc:  # missing, or not UTF-8
                 raise SheetError("%s: cannot read %s (%s)" % (site, path, exc))
         roots[name] = artlib.sanitise(text, site)
     report["art_roots"] = roots
@@ -174,7 +178,7 @@ def esc(v):
 def _txt(v):
     v = normalise(v)
     if isinstance(v, float):
-        v = int(round(v))
+        v = round_half(v)
     return "" if v is None else str(v)
 
 
@@ -281,16 +285,19 @@ def render(res, inline=True, since=None, threads=()):
                           % (esc(lab), pct(at), mk["style"], col))
             if lab not in (None, ""):
                 labelled = True
-                marks.append('<div style="position:absolute;top:16px;left:%.1f%%;transform:'
+                marks.append('<div style="position:absolute;top:calc(100%% + 6px);left:%.1f%%;transform:'
                               'translateX(-50%%);font-size:11px;color:var(--text-muted);'
                               'white-space:nowrap">%s</div>' % (pct(at), esc(lab)))
         text = c.ev(m["text"], site=s + ".text")
         if m["art"]:  # the pack's shape fills instead of a bar: {value} {max} {pct}
-            parts.append('<div style="margin:4px 0 12px"><div style="font-size:13px;'
-                         'color:var(--text-secondary);margin-bottom:4px">%s%s</div>%s</div>'
-                         % (esc(m["label"]), (" · " + esc(text)) if text not in (None, "") else "",
+            # (the marks still draw, over the art, at the same share of its width)
+            parts.append('<div style="margin:4px 0 %spx"><div style="font-size:13px;'
+                         'color:var(--text-secondary);margin-bottom:4px">%s%s</div>'
+                         '<div style="position:relative;display:inline-block;line-height:0">%s%s</div></div>'
+                         % (30 if labelled else 12, esc(m["label"]),
+                            (" · " + esc(text)) if text not in (None, "") else "",
                             c.art(m["art"], {"value": v, "max": mx, "pct": pct(v)},
-                                  site=s + ".art")))
+                                  site=s + ".art"), "".join(marks)))
             continue
         parts.append(
             '<div style="margin:4px 0 %spx"><div style="font-size:13px;color:var(--text-secondary);'
@@ -374,11 +381,9 @@ def _list_rows(c, col, i):
 
 
 def _owed_rows(c, res, owed, threads):
+    # bells and threads first: they are what is true or asked for now, and the owed rolls
+    # (listed again under "Since last skip") must not push them past the column's limit
     out = []
-    for o in owed:
-        out.append('<div style="font-size:13px;padding:2px 0">%s %s%s</div>' % (
-            _badge("roll", "warning"), esc(o.get("message")),
-            (" · " + esc(o["entry"])) if o.get("entry") else ""))
     for rid, rd in res.model.tick.rolls.items():  # sheet-wide rolls true right now: bells
         if rd["scope"] == "sheet" and c.ev(rd["when"], site="rolls.%s.when" % rid):
             out.append('<div style="font-size:13px;padding:2px 0">%s %s</div>'
@@ -386,6 +391,11 @@ def _owed_rows(c, res, owed, threads):
     for t in threads:
         out.append('<div style="font-size:13px;padding:2px 0">%s %s</div>'
                    % (_badge("thread", "accent"), esc(t)))
+    for o in owed:
+        out.append('<div style="font-size:13px;padding:2px 0">%s %s%s%s</div>' % (
+            _badge("roll", "warning"), esc(o.get("message")),
+            (" · " + esc(o["entry"])) if o.get("entry") else "",
+            (" · " + esc(o["date"])) if o.get("date") else ""))
     return out
 
 

@@ -754,3 +754,513 @@ class TestReviewRegressions(TickCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestNightRound1(TickCase):
+    """Night review (round 1) regressions, one test per confirmed finding."""
+    THIRDS = {"traits": {"done": num()}, "lists": {"p": {}},
+              "flows": {"dig": {"for_each": "p", "produce": {"entry.progress": "1/3"}}},
+              "transitions": {"p": {"cut": {"field": "progress", "at": 1, "effects": [
+                  {"add": "done", "by": 1},
+                  {"edit": "list.p", "id": "{id}", "by": {"progress": -1}}]}}}}
+
+    def _cut_dates(self, rep):
+        return [x["date"] for x in rep.transitions]
+
+    def test_split_tick_crosses_on_the_same_day_as_one_run(self):
+        self.pack(self.THIRDS)
+        ev = start({"gain": "list.p", "id": "d", "entry": {"progress": 0}})
+        one = self.sheet("one", ev)
+        _, rep = self.tick(one, "t1", "1200-01-03", start="1200-01-01")
+        split = self.sheet("split", ev)
+        self.tick(split, "a", "1200-01-01", start="1200-01-01")  # stores 0.333333
+        _, rep2 = self.tick(split, "b", "1200-01-03")
+        self.assertEqual(self._cut_dates(rep), ["1200-01-03"])
+        self.assertEqual(self._cut_dates(rep2), ["1200-01-03"])
+
+    def test_ledger_jump_past_the_threshold_crosses(self):
+        rules = {"lists": {"p": {}}, "traits": {"done": num()},
+                 "flows": {"dig": {"for_each": "p", "produce": {"entry.progress": 1}}},
+                 "transitions": {"p": {"cut": {"field": "progress", "at": 40, "effects": [
+                     {"add": "done", "by": 1}]}}}}
+        self.pack(rules)
+        for day, jump in (("1200-01-01", 45), ("1200-01-05", 45), ("1200-01-05", 39)):
+            name = "v%s%d" % (day[-1], jump)
+            v = self.sheet(name, start({"gain": "list.p", "id": "d", "entry": {"progress": 0}},
+                                       date="1199-12-01") + [
+                {"date": day, "effects": [{"edit": "list.p", "id": "d", "by": {"progress": jump}}]}])
+            _, rep = self.tick(v, "t1", "1200-01-10", start="1200-01-01")
+            self.assertEqual(self._cut_dates(rep), [day], name)
+            self.assertEqual(check_ticks(load_sheet(v)), [])
+
+    def test_threshold_moved_under_the_field_crosses(self):
+        self.pack({"lists": {"p": {}}, "traits": {"done": num()},
+                   "flows": {"seal": {"for_each": "p", "produce": {"entry.progress": 1}}},
+                   "transitions": {"p": {"sealed": {"field": "progress", "at": "entry.target",
+                                                    "effects": [{"add": "done", "by": 1}]}}}})
+        v = self.sheet("v", start({"gain": "list.p", "id": "d",
+                                   "entry": {"progress": 0, "target": 100}}) + [
+            {"date": "1200-01-06", "effects": [{"edit": "list.p", "id": "d",
+                                                "fields": {"target": 3}}]}])
+        _, rep = self.tick(v, "t1", "1200-01-10", start="1200-01-01")
+        self.assertEqual(self._cut_dates(rep), ["1200-01-06"])
+
+    def test_list_field_reading_a_derived_that_built_the_view(self):
+        self.pack({"lists": {"rooms": {"fields": {"crop": "entry.base * 2"}},
+                             "zones": {"fields": {
+                                 "crop": "sum(select(list.rooms[*].crop, match(list.rooms[*].zone, entry.id)))",
+                                 "share": "entry.crop / rooms_total"}}},
+                   "derived": {"rooms_total": "sum(list.rooms[*].crop)"},
+                   "notices": {"big": {"scope": "sheet", "when": "rooms_total > 100",
+                                       "message": "big"}}})
+        v = self.sheet("v", start(
+            {"gain": "list.rooms", "id": "a", "entry": {"base": 1, "zone": "q"}},
+            {"gain": "list.rooms", "id": "b", "entry": {"base": 3, "zone": "r"}},
+            {"gain": "list.zones", "id": "q"}, {"gain": "list.zones", "id": "r"}))
+        _, doc, res = self.values(v)
+        self.assertEqual([z["fields"]["share"] for z in doc["lists"]["zones"]], [0.25, 0.75])
+        self.assertEqual(doc["warnings"], [])
+
+    def _broken(self, stem):
+        self.pack({"traits": {"x": num()}, "flows": {"g": {"produce": {"x": 1}}}})
+        v = self.sheet("v", start({"set": "x", "to": 0}))
+        self.tick(v, "t1", "1200-01-05", start="1200-01-01")
+        with open(self.p("v/history/%s.json" % stem), "a") as fh:
+            fh.write(",")  # a hand-edit typo
+        return v
+
+    def test_tick_refuses_over_an_unreadable_history_file(self):
+        v = self._broken("tick-t1")
+        with self.assertRaises(SheetError) as cm:
+            Tick(load_sheet(v), "t2", "1200-01-10")
+        self.assertIn("partial ledger", str(cm.exception))
+
+    def test_undo_refuses_over_an_unreadable_history_file(self):
+        v = self._broken("s01")
+        with self.assertRaises(SheetError) as cm:
+            undo.plan(load_sheet(v), "1200-01-02", ["s01"])
+        self.assertIn("unreadable", str(cm.exception))
+
+    def test_undo_naming_a_tick_file_explains(self):
+        self.pack({"traits": {"x": num()}, "flows": {"g": {"produce": {"x": 1}}}})
+        v = self.sheet("v", start({"set": "x", "to": 0}))
+        self.tick(v, "t1", "1200-01-05", start="1200-01-01")
+        with self.assertRaises(SheetError) as cm:
+            undo.plan(load_sheet(v), "1200-01-02", ["tick-t1"])
+        self.assertIn("--after alone", str(cm.exception))
+
+    def test_bom_history_file_reads(self):
+        self.pack({"traits": {"x": num()}})
+        v = self.sheet("v", start({"set": "x", "to": 7}))
+        path = self.p("v/history/s01.json")
+        with open(path, "rb") as fh:
+            data = fh.read()
+        with open(path, "wb") as fh:
+            fh.write(b"\xef\xbb\xbf" + data)
+        self.assertEqual(self.values(v)[0]["x"], 7)
+
+    def test_validate_ticks_survives_hand_edited_metadata(self):
+        self.pack({"traits": {"x": num()}, "flows": {"g": {"produce": {"x": 1}}}})
+        v = self.sheet("v", start({"set": "x", "to": 0}))
+        self.tick(v, "t1", "1200-01-05", start="1200-01-01")
+        path = self.p("v/history/tick-t1.json")
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        del data["events"][-1]["tick"]["from"]
+        write_json(path, data)
+        out = check_ticks(load_sheet(v))
+        self.assertEqual([w["code"] for w in out], ["tick-drift"])
+
+    def test_text_occurrence_amount_warns(self):
+        self.pack({"traits": {"ice": num()},
+                   "occurrences": {"forage": {"flows": {"f": {"produce": {"ice": "occ.ice"}}}}}})
+        v = self.sheet("v", start({"set": "ice", "to": 0}))
+        _, rep = self.tick(v, "t1", "1200-01-03", start="1200-01-01", write=False,
+                           occurrences=[("forage", "1200-01-02", {"ice": "5O"})])
+        self.assertTrue(any("not a number" in w["message"] for w in rep.warnings), rep.warnings)
+
+    def test_summary_shows_a_fields_section(self):
+        self.pack({"traits": {"x": num()}})
+        write_json(self.p("pack/shape.json"), {"id": "s", "groups": {"g": {"name": "G",
+                   "sections": {"food": {"name": "Food", "fields": [{"key": "x", "kind": "scalar"}]}}}}})
+        v = self.sheet("v", start({"set": "x", "to": 7}))
+        code, out, err = cli("resolve", v, "--summary", "--section", "food")
+        self.assertEqual(code, 0, err)
+        self.assertIn("x 7", out)
+
+    def test_report_rounds_halves_away_from_zero(self):
+        from sheetlib.expr import fmt_text
+        from sheetlib.report import _txt
+        self.assertEqual((_txt(-5.5), _txt(180.5), _txt(2.5)), ("-6", "181", "3"))
+        self.assertEqual(fmt_text("{} {}", [0.5, -0.5]), "1 -1")
+
+    def test_report_bells_and_threads_before_owed_rolls(self):
+        self.pack({"traits": {"x": num()}, "flows": {"g": {"produce": {"x": 1}}},
+                   "rolls": dict({"r%d" % i: {"when": "x == %d" % i, "message": "owed %d" % i}
+                                  for i in (1, 2, 3)},
+                                 bell={"when": "x >= 0", "message": "the bell"})})
+        write_json(self.p("pack/shape.json"), {"id": "s", "groups": {}, "report": {
+            "columns": [{"title": "Owed", "owed": True, "limit": 2}]}})
+        v = self.sheet("v", start({"set": "x", "to": 0}))
+        self.tick(v, "t1", "1200-01-05", start="1200-01-01")
+        code, out, err = cli("report", v, "--inline", "--since", "t1", "--thread", "my thread")
+        self.assertEqual(code, 0, err)
+        self.assertIn("the bell", out)
+        self.assertIn("my thread", out)
+        self.assertIn("and 3 more", out)
+
+    def test_meter_art_keeps_its_marks(self):
+        self.pack({"traits": {"x": num()}})
+        write_json(self.p("pack/shape.json"), {"id": "s", "groups": {}, "report": {
+            "art": {"bar": '<svg xmlns="http://www.w3.org/2000/svg"><rect width="{pct}"/></svg>'},
+            "meters": [{"label": "M", "value": "x", "max": "10", "art": "bar",
+                        "marks": [{"at": "6", "label": "'cap'"}]}]}})
+        v = self.sheet("v", start({"set": "x", "to": 3}))
+        code, out, err = cli("report", v, "--inline")
+        self.assertEqual(code, 0, err)
+        self.assertIn('title="cap"', out)
+
+    def test_art_url_to_a_non_ascii_id_is_kept(self):
+        from sheetlib import art
+        root = art.sanitise('<svg xmlns="http://www.w3.org/2000/svg"><linearGradient id="glöd"/>'
+                            '<rect fill="url(#glöd)"/></svg>', "t")
+        self.assertIn('fill="url(#P-glöd)"', art.render(root, "P"))
+
+
+class TestNightRound2(TickCase):
+    """Night review (round 2) regressions."""
+    DIG = {"lists": {"p": {}}, "traits": {"done": num()},
+           "flows": {"dig": {"for_each": "p", "produce": {"entry.progress": 1}}},
+           "transitions": {"p": {"cut": {"field": "progress", "at": 5, "effects": [
+               {"add": "done", "by": 1}]}}}}
+
+    def _fired(self, rep):
+        return [x["date"] for x in rep.transitions]
+
+    def test_ledger_reset_recrossed_the_same_day_fires(self):
+        self.pack(self.DIG)
+        v = self.sheet("v", start({"gain": "list.p", "id": "d", "entry": {"progress": 0}},
+                                  date="1199-12-01") + [
+            {"date": "1200-01-08", "effects": [{"edit": "list.p", "id": "d",
+                                                "fields": {"progress": 4.5}}]}])
+        _, rep = self.tick(v, "t1", "1200-01-12", start="1200-01-01")
+        self.assertEqual(self._fired(rep), ["1200-01-05", "1200-01-08"])
+
+    def test_retired_and_gained_again_is_a_new_row(self):
+        rules = json.loads(json.dumps(self.DIG))
+        rules["transitions"]["p"]["cut"]["effects"].append({"retire": "list.p", "id": "{id}"})
+        self.pack(rules)
+        v = self.sheet("v", start({"gain": "list.p", "id": "d", "entry": {"progress": 0}},
+                                  date="1199-12-01") + [
+            {"date": "1200-01-08", "effects": [{"gain": "list.p", "id": "d",
+                                                "entry": {"progress": 4.5}}]}])
+        _, rep = self.tick(v, "t1", "1200-01-12", start="1200-01-01")
+        self.assertEqual(self._fired(rep), ["1200-01-05", "1200-01-08"])
+
+    def test_hand_closed_row_no_flow_works_does_not_fire(self):
+        rules = json.loads(json.dumps(self.DIG))
+        rules["flows"]["dig"]["where"] = "entry.on"
+        self.pack(rules)
+        ev = start({"gain": "list.p", "id": "d", "entry": {"progress": 0, "on": True}},
+                   date="1199-12-01") + [
+            {"date": "1200-01-03", "effects": [{"edit": "list.p", "id": "d",
+                                                "fields": {"on": False, "progress": 9}}]},
+            {"date": "1200-01-06", "effects": [{"edit": "list.p", "id": "d", "fields": {"on": True}}]}]
+        one = self.sheet("one", ev)
+        _, rep = self.tick(one, "t1", "1200-01-10", start="1200-01-01")
+        split = self.sheet("split", ev)
+        _, r1 = self.tick(split, "a", "1200-01-04", start="1200-01-01")
+        _, r2 = self.tick(split, "b", "1200-01-10")
+        self.assertEqual(self._fired(rep), [])
+        self.assertEqual(self._fired(r1) + self._fired(r2), [])
+
+    def test_carry_comes_from_the_latest_tick_by_day(self):
+        # "-0101-12-31" sorts after "-0100-01-01" as text: the stale carry came back
+        self.pack({"traits": {"x": num(integer=True)}, "flows": {"g": {"produce": {"x": 0.45}}}})
+        one = self.sheet("one", start({"set": "x", "to": 0}, date="-0200-01-01"))
+        self.tick(one, "t1", "-0100-01-02", start="-0101-12-31")
+        v = self.sheet("v", start({"set": "x", "to": 0}, date="-0200-01-01"))
+        self.tick(v, "t1", "-0101-12-31", start="-0101-12-31")
+        self.tick(v, "t2", "-0100-01-01")
+        self.tick(v, "t3", "-0100-01-02")
+        self.assertEqual(self.values(v)[0]["x"], self.values(one)[0]["x"])
+
+    def test_emptied_stock_folds_to_zero(self):
+        self.pack({"traits": {"black": num()}, "flows": {"eat": {"consume": {"black": 0.1}}}})
+        v = self.sheet("v", start({"set": "black", "to": 0.7}))
+        self.tick(v, "t1", "1200-01-20", start="1200-01-01", checkpoint="day")
+        self.assertEqual(self.values(v)[0]["black"], 0)
+
+    def _tree(self, unmount=None):
+        self.pack({"traits": {"x": num()}, "mounts": {"kid": {}},
+                   "flows": {"g": {"produce": {"x": 1}}}})
+        self.sheet("kid", start({"set": "x", "to": 0}))
+        ev = start({"set": "x", "to": 0}, {"mount": "kid", "id": "k", "ref": "../kid"})
+        if unmount:
+            ev += [{"date": unmount, "effects": [{"unmount": "kid", "id": "k"}]}]
+        return self.sheet("mom", ev), self.p("kid")
+
+    def test_tree_tick_refuses_when_a_child_ticked_ahead(self):
+        mom, kid = self._tree()
+        self.tick(mom, "t1", "1200-01-05", start="1200-01-01")
+        self.tick(kid, "solo", "1200-01-08")
+        with self.assertRaises(SheetError) as cm:
+            Tick(load_sheet(mom), "t2", "1200-01-10")
+        self.assertIn("on its own", str(cm.exception))
+
+    def test_validate_ticks_on_trees(self):
+        mom, kid = self._tree()
+        self.tick(mom, "t1", "1200-01-05", start="1200-01-01")
+        self.tick(mom, "t2", "1200-01-10")
+        self.tick(kid, "solo", "1200-01-15")
+        self.assertEqual(check_ticks(load_sheet(mom)), [])
+
+    def test_validate_ticks_on_a_child_unmounted_mid_tick(self):
+        mom, kid = self._tree(unmount="1200-01-04")
+        self.tick(mom, "t9", "1200-01-08", start="1200-01-01")
+        self.assertEqual(check_ticks(load_sheet(kid)), [])
+
+    def test_transition_on_a_computed_field_is_refused(self):
+        rules = json.loads(json.dumps(self.DIG))
+        rules["lists"]["p"] = {"fields": {"twice": "entry.progress * 2"}}
+        rules["transitions"]["p"]["cut"]["field"] = "twice"
+        self.pack(rules)
+        with self.assertRaises(SheetError):
+            load_sheet(self.sheet("v", start()))
+
+    def test_bom_files_everywhere(self):
+        self.pack({"traits": {"x": num()}, "flows": {"g": {"produce": {"x": 1}}}})
+        v = self.sheet("v", start({"set": "x", "to": 0}))
+        self.tick(v, "t1", "1200-01-05", start="1200-01-01")
+        for stem in ("s01", "tick-t1"):
+            path = self.p("v/history/%s.json" % stem)
+            with open(path, "rb") as fh:
+                data = fh.read()
+            with open(path, "wb") as fh:
+                fh.write(b"\xef\xbb\xbf" + data)
+        self.assertEqual(check_ticks(load_sheet(v)), [])
+        code, out, err = cli("add", v, "x", "--by", "1", "--no-cost", "--date", "1200-01-06",
+                             "--source", "s01")
+        self.assertEqual(code, 0, err)
+
+    def test_report_art_not_utf8_is_a_clean_error(self):
+        self.pack({"traits": {"x": num()}})
+        os.makedirs(self.p("pack/art"))
+        with open(self.p("pack/art/a.svg"), "wb") as fh:
+            fh.write(b'<svg xmlns="http://www.w3.org/2000/svg"><title>caf\xe9</title></svg>')
+        write_json(self.p("pack/shape.json"), {"id": "s", "groups": {}, "report": {
+            "art": {"a": "art/a.svg"}, "banner": "a"}})
+        v = self.sheet("v", start({"set": "x", "to": 1}))
+        code, out, err = cli("report", v)
+        self.assertEqual(code, 2, err)
+        self.assertNotIn("Traceback", err)
+
+    def test_meter_art_marks_measure_the_art(self):
+        self.pack({"traits": {"x": num()}})
+        write_json(self.p("pack/shape.json"), {"id": "s", "groups": {}, "report": {
+            "art": {"bar": '<svg xmlns="http://www.w3.org/2000/svg" width="300"/>'},
+            "meters": [{"label": "M", "value": "x", "max": "10", "art": "bar",
+                        "marks": [{"at": "6"}]}]}})
+        v = self.sheet("v", start({"set": "x", "to": 3}))
+        code, out, err = cli("report", v, "--inline")
+        self.assertIn("position:relative;display:inline-block", out)
+
+    def test_summary_section_values_plus_a_derived_group(self):
+        self.pack({"traits": {"x": num()}, "derived": {"y": "x * 2"}})
+        write_json(self.p("pack/shape.json"), {"id": "s", "groups": {"g": {"name": "G",
+                   "sections": {"d": {"name": "D", "fields": [{"key": "y", "kind": "derived"}]}}}}})
+        v = self.sheet("v", start({"set": "x", "to": 7}))
+        code, out, err = cli("resolve", v, "--summary", "--section", "values", "--section", "g")
+        self.assertEqual(code, 0, err)
+        self.assertIn("y 14", out)
+
+
+class TestNightDayCache(TickCase):
+    def test_a_no_op_event_does_not_change_a_tick(self):
+        # flows read today's derived values (ages), whether or not a ledger event lands
+        self.pack({"traits": {"food": num(), "noise": num()},
+                   "derived": {"age": "today() - day('1200-01-01')"},
+                   "flows": {"eat": {"produce": {"food": "age"}}},
+                   "rolls": {"old": {"when": "age > 100", "message": "old"}}})  # reads age at dusk
+        a = self.sheet("a", start({"set": "food", "to": 0}))
+        b = self.sheet("b", start({"set": "food", "to": 0}) + [
+            {"date": "1200-01-0%d" % d, "effects": [{"set": "noise", "to": d}]} for d in (2, 3, 4)])
+        self.tick(a, "t1", "1200-01-05", start="1200-01-01")
+        self.tick(b, "t1", "1200-01-05", start="1200-01-01")
+        self.assertEqual(self.values(a)[0]["food"], 0 + 1 + 2 + 3 + 4)
+        self.assertEqual(self.values(b)[0]["food"], 0 + 1 + 2 + 3 + 4)
+
+
+class TestNightRound3(TickCase):
+    """Night review (round 3) regressions."""
+
+    def _tree(self, unmount=None):
+        self.pack({"traits": {"x": num()}, "mounts": {"kid": {}},
+                   "flows": {"g": {"produce": {"x": 1}}}})
+        self.sheet("kid", start({"set": "x", "to": 0}))
+        ev = start({"set": "x", "to": 0}, {"mount": "kid", "id": "k", "ref": "../kid"})
+        if unmount:
+            ev += [{"date": unmount, "effects": [{"unmount": "kid", "id": "k"}]}]
+        return self.sheet("mom", ev), self.p("kid")
+
+    def test_root_ticks_on_after_an_unmounted_child_ticked_alone(self):
+        mom, kid = self._tree(unmount="1200-01-06")
+        self.tick(mom, "t1", "1200-01-05", start="1200-01-01")
+        self.tick(kid, "solo", "1200-01-20")
+        t, _ = self.tick(mom, "t2", "1200-01-31")
+        self.assertEqual(t.cal.date(t.start), "1200-01-06")
+        self.assertEqual(self.values(mom)[0]["x"], 31)
+        self.assertEqual(check_ticks(load_sheet(mom)), [])
+
+    def test_first_root_tick_never_starts_from_a_childs_tick(self):
+        mom, kid = self._tree()
+        self.tick(kid, "solo", "1200-01-10", start="1200-01-01")
+        with self.assertRaises(SheetError) as cm:
+            Tick(load_sheet(mom), "t1", "1200-01-20")
+        self.assertIn("give --from", str(cm.exception))
+        with self.assertRaises(SheetError) as cm:
+            Tick(load_sheet(mom), "t1", "1200-01-20", start="1200-01-01")
+        self.assertIn("on its own", str(cm.exception))
+
+    def test_from_after_the_last_tick_leaves_no_gap(self):
+        self.pack({"traits": {"x": num()}, "flows": {"g": {"produce": {"x": 1}}}})
+        v = self.sheet("v", start({"set": "x", "to": 0}))
+        self.tick(v, "t1", "1200-01-05", start="1200-01-01")
+        with self.assertRaises(SheetError) as cm:
+            Tick(load_sheet(v), "t2", "1200-01-20", start="1200-01-10")
+        self.assertIn("unsimulated", str(cm.exception))
+
+    def test_many_short_ticks_cross_on_the_same_day_as_one_run(self):
+        self.pack({"traits": {"done": num()}, "lists": {"p": {}},
+                   "flows": {"dig": {"for_each": "p", "produce": {"entry.progress": "4/3"}}},
+                   "transitions": {"p": {"cut": {"field": "progress", "at": 20, "effects": [
+                       {"add": "done", "by": 1}]}}}})
+        ev = start({"gain": "list.p", "id": "d", "entry": {"progress": 0}}, date="1199-12-01")
+        one = self.sheet("one", ev)
+        _, rep = self.tick(one, "t", "1200-01-15", start="1200-01-01")
+        many = self.sheet("many", ev)
+        fired = []
+        for d in range(1, 16):
+            _, r = self.tick(many, "t%d" % d, "1200-01-%02d" % d,
+                             start="1200-01-01" if d == 1 else None)
+            fired += [x["date"] for x in r.transitions]
+        self.assertEqual(fired, [x["date"] for x in rep.transitions])
+        self.assertEqual(fired, ["1200-01-15"])
+
+    def test_one_sheet_mounted_under_two_ids(self):
+        self.pack({"traits": {"x": num()}, "mounts": {"kid": {}},
+                   "flows": {"g": {"for_each": "mounts.kid", "where": "entry.id == 'b'",
+                                   "produce": {"x": 1}}}})
+        self.sheet("kid", start())
+        mom = self.sheet("mom", start({"set": "x", "to": 0},
+                                      {"mount": "kid", "id": "a", "ref": "../kid"},
+                                      {"mount": "kid", "id": "b", "ref": "../kid"}))
+        self.tick(mom, "t1", "1200-01-05", start="1200-01-01")
+        self.assertEqual(self.values(mom)[0]["x"], 5)
+
+    def test_a_skipped_transition_effect_warns(self):
+        self.pack({"traits": {"x": num()}, "lists": {"p": {}, "rooms": {}},
+                   "flows": {"g": {"for_each": "p", "produce": {"entry.progress": 1}}},
+                   "transitions": {"p": {"done": {"field": "progress", "at": 2, "effects": [
+                       {"edit": "list.rooms", "id": "{room}", "fields": {"sealed": True}}]}}}})
+        v = self.sheet("v", start({"gain": "list.p", "id": "d", "entry": {"progress": 0,
+                                                                         "room": "nusery"}}))
+        _, rep = self.tick(v, "t1", "1200-01-05", start="1200-01-01", write=False)
+        self.assertTrue(any("nusery" in w["message"] for w in rep.warnings), rep.warnings)
+
+    def test_undo_after_the_root_folder_moved(self):
+        self.pack({"traits": {"x": num()}, "mounts": {"kid": {}},
+                   "flows": {"g": {"produce": {"x": 1}}}})
+        self.sheet("kid", start({"set": "x", "to": 0}))
+        mom = self.sheet("mom", start({"set": "x", "to": 0},
+                                      {"mount": "kid", "id": "k", "ref": "../kid"}))
+        self.tick(mom, "t1", "1200-01-05", start="1200-01-01")
+        self.tick(mom, "t2", "1200-01-10")
+        os.rename(self.p("mom"), self.p("colony"))
+        p = undo.plan(load_sheet(self.p("colony")), "1200-01-05")
+        self.assertEqual(sorted(os.path.basename(f["path"]) for f in p["files"]),
+                         ["tick-t2.json", "tick-t2.json"])
+
+    def test_match_text_id_against_a_number(self):
+        from sheetlib.expr import _key_eq
+        self.assertTrue(_key_eq(2, "2"))
+        self.assertTrue(_key_eq("2", 2.0))
+        self.assertFalse(_key_eq(True, "True"))
+        self.assertFalse(_key_eq(2, "02"))
+
+    def test_art_var_names_must_be_fillable(self):
+        self.pack({"traits": {"x": num()}})
+        write_json(self.p("pack/shape.json"), {"id": "s", "groups": {}, "report": {
+            "art": {"a": '<svg xmlns="http://www.w3.org/2000/svg"/>'},
+            "cards": [{"label": "X", "value": "x",
+                       "art": {"use": "a", "vars": {"fillColour": "'red'"}}}]}})
+        with self.assertRaises(SheetError):
+            load_sheet(self.sheet("v", start()))
+
+    def test_art_var_inside_an_internal_reference(self):
+        from sheetlib import art
+        root = art.sanitise('<svg xmlns="http://www.w3.org/2000/svg"><linearGradient id="hot"/>'
+                            '<symbol id="cell"/><rect fill="url(#{g})"/><use href="#{s}"/></svg>',
+                            "t")
+        out = art.render(root, "P", {"g": "hot", "s": "cell"})
+        self.assertIn('fill="url(#P-hot)"', out)
+        self.assertIn('href="#P-cell"', out)
+        out = art.render(root, "P", {"g": "x) url(http://e.example", "s": "javascript:x"})
+        self.assertNotIn("e.example", out)
+        self.assertNotIn("javascript", out)
+
+    def test_hand_edited_tick_metadata_never_tracebacks(self):
+        self.pack({"traits": {"x": num()}, "flows": {"g": {"produce": {"x": 1}}},
+                   "rolls": {"r": {"when": "x >= 2", "message": "m"}}})
+        write_json(self.p("pack/shape.json"), {"id": "s", "groups": {}, "report": {
+            "columns": [{"title": "Owed", "owed": True}], "since": True}})
+        v = self.sheet("v", start({"set": "x", "to": 0}))
+        self.tick(v, "t1", "1200-01-05", start="1200-01-01", checkpoint="day")
+        path = self.p("v/history/tick-t1.json")
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        data["events"][0]["tick"] = "checkpoint"
+        data["events"][-1]["tick"]["owed"] = ["r"]
+        write_json(path, data)
+        for args in (("validate", v, "--ticks"), ("report", v, "--since", "t1"),
+                     ("tick", v, "--id", "t1", "--to", "1200-01-09", "--resume")):
+            code, out, err = cli(*args)
+            self.assertNotIn("Traceback", err, args)
+        data["events"].insert(0, "a note")
+        write_json(path, data)
+        code, out, err = cli("validate", v, "--ticks")
+        self.assertNotIn("Traceback", err)
+
+    def test_event_stdin_with_a_bom(self):
+        self.pack({"traits": {"x": num()}})
+        v = self.sheet("v", start({"set": "x", "to": 0}))
+        p = subprocess.run([sys.executable, SHEET_PY, "event", v, "--file", "-", "--source", "s01"],
+                           input=b'\xef\xbb\xbf{"date":"1200-01-02","effects":[{"add":"x","by":5}]}',
+                           capture_output=True, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stderr)
+
+
+class TestNightRound4(TickCase):
+    def _pack(self):
+        self.pack({"traits": {"x": num()}, "mounts": {"kid": {}},
+                   "flows": {"g": {"produce": {"x": 1}}}})
+
+    def test_child_mounted_mid_tick_after_ticking_alone_refuses(self):
+        self._pack()
+        kid = self.sheet("kid", start({"set": "x", "to": 0}))
+        mom = self.sheet("mom", start({"set": "x", "to": 0}) + [{"date": "1200-01-15", "effects": [
+            {"mount": "kid", "id": "k", "ref": "../kid"}]}])
+        self.tick(mom, "t1", "1200-01-10", start="1200-01-01")
+        self.tick(kid, "solo", "1200-01-20", start="1200-01-01")
+        with self.assertRaises(SheetError):
+            Tick(load_sheet(mom), "t2", "1200-01-31")
+
+    def test_undo_keeps_a_childs_own_same_named_tick(self):
+        self._pack()
+        kid = self.sheet("kid", start({"set": "x", "to": 0}))
+        mom = self.sheet("mom", start({"set": "x", "to": 0}) + [{"date": "1200-03-01", "effects": [
+            {"mount": "kid", "id": "k", "ref": "../kid"}]}])
+        self.tick(kid, "m2", "1200-02-28", start="1200-02-01")
+        self.tick(mom, "m2", "1200-02-28", start="1200-02-01")
+        with self.assertRaises(SheetError):
+            undo.plan(load_sheet(mom), "1200-01-31")

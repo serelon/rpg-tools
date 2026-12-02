@@ -573,8 +573,20 @@ def summary(doc):
             L.append("  %s%s%s" % (e["id"], nm, (": " + f) if f else ""))
     for g in doc.get("groups") or []:
         for s in g.get("sections", []):
-            if s.get("kind") == "mounts":
-                L.append("%s / %s:" % (g.get("name") or g["id"], s.get("name") or s["id"]))
+            head = "%s / %s:" % (g.get("name") or g["id"], s.get("name") or s["id"])
+            shown = set(doc.get("values") or {}) | set(doc.get("derived") or {})
+            rest = [f for f in s.get("fields", []) if f.get("key") not in shown]
+            if s.get("kind") == "fields":
+                if rest:  # (fields already printed under values/derived aren't repeated)
+                    L.append(head)
+                    L.extend("  %s %s" % (f.get("key"), _short(f.get("value"))) for f in rest)
+            elif s.get("kind") == "list" and s.get("list") not in (doc.get("lists") or {}):
+                L.append("%s (%s)" % (head[:-1], s.get("count")))
+                for e in s.get("entries", []):
+                    f = " ".join("%s=%s" % (k, _short(v)) for k, v in (e.get("fields") or {}).items())
+                    L.append("  %s%s" % (e["id"], (": " + f) if f else ""))
+            elif s.get("kind") == "mounts":
+                L.append(head)
                 for r in s.get("rows", []):
                     L.append("  %s: %s" % (r["id"], " ".join(
                         "%s=%s" % (f["key"], _short(f["value"])) for f in r["fields"])))

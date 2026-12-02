@@ -31,12 +31,17 @@ import math
 import os
 import re
 
+from . import dates
 from .expr import ExprError, SheetError, is_number, normalise
 from .flows import Diet
 from .fold import Engine, Event, Folder, NullSink, Sink, StateEnv, check_event, collect_events
 from .mounts import MountContext, live_mounts, namespace_of
 
 EPS = 1e-9
+# thresholds: stored ticks round fractions to 6 places, so a resumed tick may sit 5e-7 under
+# a value an unbroken run reaches exactly; compare at that precision (or it fires a day late)
+TEPS = 1e-6
+PLACES = 9  # tick files store fractions to 9 places (6 before 2026-12-02: compared at 6)
 CHECKPOINTS = ("day", "week", "month", "skip")
 _TPL = re.compile(r"\{([a-z_][a-z0-9_]*)\}")
 
@@ -93,6 +98,7 @@ class Sim:
         self.out = []
         self.n_out = 0
         self.was_active = False
+        self.tr_prev = {}  # (list, id, transition) -> (field at end of day, at) of the last day seen
         tick.registry[os.path.realpath(sheet.path)] = self  # a symlinked alias is one sheet
         stack = path_stack + [os.path.realpath(sheet.path)]
         for path in self.mount_paths(tick.end):
@@ -115,6 +121,24 @@ class Sim:
                     if p not in out:
                         out.append(p)
         return out
+
+    def attached(self, sim, day):
+        """True when ``sim`` is live-mounted somewhere under this sheet on ``day``
+        (by the mount and unmount events up to that day)."""
+        live = {}
+        for d, e in self.events:
+            if d > day:
+                break
+            for eff in e.effects:
+                if "mount" in eff and isinstance(eff.get("ref"), str):
+                    live[(eff["mount"], eff.get("id"))] = self.path_of(eff["ref"])
+                elif "unmount" in eff:
+                    live.pop((eff["unmount"], eff.get("id")), None)
+        for path in live.values():
+            c = self.children.get(path)
+            if c is sim or (c is not None and c is not self and c.attached(sim, day)):
+                return True
+        return False
 
     def path_of(self, ref):
         p = os.path.normpath(os.path.join(self.sheet.dir, ref))
@@ -147,8 +171,8 @@ class Sim:
         if c is None:
             return None
         st = c.folder.state
-        if c._ns is None or c._ns[0] != st.version:
-            c._ns = (st.version, namespace_of(c.env, c.model, c.sheet.name, mt.id))
+        if c._ns is None or c._ns[0] != (st.version, mt.id):  # one sheet may mount twice
+            c._ns = ((st.version, mt.id), namespace_of(c.env, c.model, c.sheet.name, mt.id))
         return c._ns[1]
 
     _ns = None
@@ -165,6 +189,8 @@ class Sim:
     def set_today(self, day):
         for eng in (self.folder.e, self.loud, self.shadow.e):
             eng.today = day
+        self.folder.state.bump()  # derived values and the list view read today(): a new day
+        # is a new state, or a day with no ledger event sees yesterday's ages
 
     # -- balances
     def dawn(self):
@@ -264,7 +290,17 @@ class Sim:
         self.n_out += 1
         e = _event(raw, "tick-%s#%d" % (self.tick.id, self.n_out), 10 ** 6, self.n_out)
         if apply_sim:
-            self.folder.apply_event(e)
+            # the fold skips an effect it can't apply (an edit on a row that isn't live, a
+            # gain on an id already live): say so now, not at the next validate
+            f = self.folder
+            saved, f.sink = f.sink, Sink()
+            try:
+                f.apply_event(e)
+            finally:
+                got, f.sink = f.sink, saved
+            for w in got.warnings:
+                if w["code"] != "expr-error":
+                    self.tick.sink.warn(w["code"], "%s: %s" % (self.name, w["message"]))
         self.shadow.apply_event(e)
         self.out.append(raw)
         return True
@@ -312,11 +348,18 @@ class Tick:
         self.requested = self.end
         self.occ_raw = [[n, d, dict(p or {})] for n, d, p in occurrences]
         self.sink = Sink()
+        self._amt_warned = set()
         self.report = Report()
         self.registry = {}
         self.root = Sim(sheet, self, [])
         self.sims = list(self.registry.values())
-        last = self._guard()
+        from .loader import unreadable
+        bad = ["%s: %s" % (s.name, m) for s in self.sims for m in unreadable(s.sheet)]
+        if bad:
+            raise TickError("can't tick over a partial ledger (fix the file first):\n  "
+                            + "\n  ".join(bad))
+        per = self._guard()
+        last = per.get(self.root)  # this sheet's own last tick sets the start
         if start is None:
             if last is None:
                 raise TickError("first tick of this sheet: give --from")
@@ -328,6 +371,22 @@ class Tick:
                             % (self.cal.date(self.start), self.cal.date(self.end)))
         if last is not None and self.start <= last:
             raise TickError("overlaps an earlier tick (ticked through %s)" % self.cal.date(last))
+        if last is not None and self.start > last + 1:
+            raise TickError("--from %s leaves %s to %s unsimulated (ticked through %s): leave "
+                            "out --from to go on from there" % (
+                                self.cal.date(self.start), self.cal.date(last + 1),
+                                self.cal.date(self.start - 1), self.cal.date(last)))
+        # a mounted sheet that ticked on its own past our start would be ticked twice; one
+        # that is unmounted by then is a free sheet and sits the tree tick out
+        ahead = [(sim, d) for sim, d in per.items() if sim is not self.root
+                 and d >= self.start and any(self.root.attached(sim, day)
+                                             for day in range(self.start, min(d, self.end) + 1))]
+        if ahead:
+            raise TickError("%s ticked on its own through %s, past %s's start %s: undo that "
+                            "tick from %s first" % (
+                                ", ".join(s.name for s, _ in ahead),
+                                self.cal.date(max(d for _, d in ahead)), self.root.name,
+                                self.cal.date(self.start), ", ".join(s.name for s, _ in ahead)))
         self.occ = {}
         for name, date, params in occurrences:
             if name not in self.root.rules.occurrences:
@@ -338,8 +397,8 @@ class Tick:
             self.occ.setdefault(d, []).append((name, dict(params or {})))
 
     def _guard(self):
-        """Latest ticked-through day across the tree; refuses a reused id."""
-        last = None
+        """Each sheet's latest ticked-through day (Sim -> day); refuses a reused id."""
+        per = {}
         for sim in self.sims:
             for hf in sim.sheet.history:
                 if hf.stem == "tick-%s" % self.id:
@@ -350,12 +409,10 @@ class Tick:
                                     % (sim.name, self.id, thr[-1] if thr else "?"))
                 for raw in hf.events:
                     t = raw.get("tick") if isinstance(raw, dict) else None
-                    if isinstance(t, dict) and isinstance(t.get("through"), str):
-                        from . import dates
-                        if dates.is_valid(t["through"]):
-                            d = self.cal.day(t["through"])
-                            last = d if last is None else max(last, d)
-        return last
+                    if isinstance(t, dict) and dates.is_valid(t.get("through")):
+                        d = self.cal.day(t["through"])
+                        per[sim] = max(per.get(sim, d), d)
+        return per
 
     # -- run
     def run(self):
@@ -364,6 +421,7 @@ class Tick:
             sim.apply_until(self.start - 1)
             self._carry_in(sim)
             sim.start_vals = {}
+            self._tr_seed(sim)
         self.prev_rolls = {}
         for sim in self.sims:  # what was already true at the end of the day before the tick
             self._rolls(sim, self.start - 1, baseline=True)
@@ -379,14 +437,17 @@ class Tick:
         return self.report
 
     def _carry_in(self, sim):
-        best = None
+        # the carry of the latest tick (by day, not by text: "-0101" sorts after "-0100"),
+        # and none when that tick ended on whole numbers, not an older tick's
+        best, best_d = None, None
         for hf in sim.sheet.history:
             for raw in hf.events:
                 t = raw.get("tick") if isinstance(raw, dict) else None
-                if isinstance(t, dict) and t.get("end") and isinstance(t.get("carry"), dict):
-                    if best is None or str(t.get("through")) > str(best.get("through")):
-                        best = t
-        if best:
+                if isinstance(t, dict) and t.get("end") and dates.is_valid(t.get("through")):
+                    d = self.cal.day(t["through"], end=True)
+                    if d < self.start and (best_d is None or d > best_d):
+                        best, best_d = t, d
+        if best and isinstance(best.get("carry"), dict):
             st = sim.folder.state
             for k, v in best["carry"].items():
                 if is_number(v) and is_number(st.values.get(k)):
@@ -501,6 +562,19 @@ class Tick:
         s, bk = loc
         s.add(bk, amount)
 
+    def _amt(self, sim, args):
+        """A flow amount: a number, or 0 with one warning per site (a typo'd --occur value is
+        text, and silently hauling nothing is worse than a line on stderr)."""
+        slot, local, site = args
+        v = sim.ev(slot, local, site)
+        if v is not None and not (is_number(v) and not isinstance(v, bool)):
+            if (sim.name, site) not in self._amt_warned:
+                self._amt_warned.add((sim.name, site))
+                self.sink.warn("tick", "%s: %s is not a number (%r); counted as 0"
+                               % (sim.name, site, v))
+            return 0
+        return _num(v)
+
     def _instance(self, sim, flow, local, inst):
         site = flow.site
         if flow.active is not None and not sim.ev(flow.active, local, site + ".active"):
@@ -510,14 +584,14 @@ class Tick:
         diets = []
         for c in flow.consume:
             if isinstance(c, Diet):
-                need = max(0, _num(sim.ev(c.need, local, site + ".consume.%s.need" % c.label)))
+                need = max(0, self._amt(sim, (c.need, local, site + ".consume.%s.need" % c.label)))
                 srcs = []
                 fill = 0
                 for t, ratio, above in c.sources:
-                    r = _num(sim.ev(ratio, local, site + ".ratio")) if not is_number(ratio) else ratio
+                    r = self._amt(sim, (ratio, local, site + ".ratio")) if not is_number(ratio) else ratio
                     if r <= 0:
                         continue
-                    floor_ = _num(sim.ev(above, local, site + ".above")) if above is not None else 0
+                    floor_ = self._amt(sim, (above, local, site + ".above")) if above is not None else 0
                     av = max(0, self._avail(sim, t, inst, flow) - floor_)
                     srcs.append((t, r, av))
                     fill += av / r
@@ -525,13 +599,13 @@ class Tick:
                 if need > EPS:
                     achs.append(min(1, fill / need))
             else:
-                amt = max(0, _num(sim.ev(c.amount, local, site + ".consume.%s" % c.target.src)))
+                amt = max(0, self._amt(sim, (c.amount, local, site + ".consume.%s" % c.target.src)))
                 simple.append((c.target, amt))
                 if amt > EPS:
                     achs.append(min(1, self._avail(sim, c.target, inst, flow) / amt))
         plans = []
         for nd in flow.needs:
-            amt = max(0, _num(sim.ev(nd.amount, local, site + ".needs.%s.amount" % nd.cap)))
+            amt = max(0, self._amt(sim, (nd.amount, local, site + ".needs.%s.amount" % nd.cap)))
             key = sim.ev(nd.key, local, site + ".needs.%s.key" % nd.cap) if nd.key else None
             plan, work, chosen = self._plan(sim, nd, key, amt, local)
             plans.append((nd, amt, plan, chosen))
@@ -557,7 +631,7 @@ class Tick:
         for nd, amt, plan, chosen in plans:
             self._spend(sim, nd, plan, f * amt, flow, inst, chosen, local)
         for p in flow.produce:
-            amt = _num(sim.ev(p.amount, local, site + ".produce.%s" % p.target.src))
+            amt = self._amt(sim, (p.amount, local, site + ".produce.%s" % p.target.src))
             if amt:
                 self._put(sim, p.target, inst, flow, f * amt)
         if flow.short is not None and f < 1 - EPS:
@@ -625,21 +699,36 @@ class Tick:
 
     # -- transitions, rolls
     def _watched(self, sim):
+        """Every live row's transition fields → (value at dawn, live). Live rows can fire: the
+        day's flows moved them, or they are held. The rest only refresh yesterday's value (so
+        a split tick equals one run): a hand edit on a row no flow works is the GM's own
+        resolution (s04: "status done, progress 40"), not a crossing."""
         out = {}
         for lname, ts in sim.rules.transitions.items():
             fields = {t["field"] for t in ts}
             for bk, v in sim.bal.items():
                 if bk[0] == "e" and bk[1] == lname and bk[3] in fields:
-                    out[bk] = sim.dawn_vals.get(bk)
-            for t in ts:  # a held row is rechecked every day, moved or not
-                for e in sim.folder.state.live_entries(lname):
-                    if e.data.get("held_%s" % t["id"]):
-                        out.setdefault(("e", lname, e.data["id"], t["field"]),
-                                       e.data.get(t["field"]))
+                    out[bk] = (sim.dawn_vals.get(bk), True)
+            for e in sim.folder.state.live_entries(lname):
+                held = any(e.data.get("held_%s" % t["id"]) for t in ts)
+                for f in fields:
+                    out.setdefault(("e", lname, e.data["id"], f), (e.data.get(f), held))
         return out
 
+    def _tr_seed(self, sim):
+        """Each watched row's field and threshold at the end of the day before the tick, so a
+        ledger event on the first day that jumps a field past its threshold still crosses."""
+        st = sim.folder.state
+        for lname, ts in sim.rules.transitions.items():
+            for row in sim.env.list_view().get(lname, []):
+                e = (st.lists.get(lname) or {}).get(row["id"])
+                for t in ts:
+                    at = sim.ev(t["at"], {"entry": dict(row)}, "transitions.%s.%s.at" % (lname, t["id"]))
+                    if is_number(at) and e is not None:
+                        sim.tr_prev[(lname, row["id"], t["id"])] = (row.get(t["field"]), at, e)
+
     def _transitions(self, sim, day, watched):
-        for (_, lname, eid, field), before in watched.items():
+        for (_, lname, eid, field), (before, live) in watched.items():
             e = (sim.folder.state.lists.get(lname) or {}).get(eid)
             if e is None or e.retired:
                 continue
@@ -659,6 +748,7 @@ class Tick:
                     keyed.append((at0 if is_number(at0) else float("inf"),
                                   1 if t.get("when") is not None else 0, n, t))
                 ts = [k[3] for k in sorted(keyed, key=lambda k: k[:3])]
+            seen = {}
             for t in ts:
                 if guarded:
                     if e.retired:
@@ -673,12 +763,25 @@ class Tick:
                 at = sim.ev(t["at"], {"entry": row}, "transitions.%s.%s.at" % (lname, t["id"]))
                 if not is_number(at):
                     continue
-                crossed = _num(before) < at <= _num(after) + EPS
-                if held and _num(after) < at - EPS:  # fell back below: the blocked spell is over
+                seen[t["id"]] = at
+                # crossed: below the threshold at the end of yesterday (field and threshold as
+                # they were then), at or past it now. Measured against yesterday's end, not
+                # today's dawn, so a ledger event that jumps the field (or moves the threshold
+                # under it) still counts.
+                if not live:
+                    continue
+                prev = sim.tr_prev.get((lname, eid, t["id"]))
+                if prev is not None and prev[2] is not e:
+                    prev = None  # retired and gained again: a new row, not yesterday's
+                # (or below at dawn: a ledger reset the day's flows carried back past it)
+                was_below = (prev is not None and _num(prev[0]) + TEPS < prev[1]) \
+                    or _num(before) + TEPS < at
+                crossed = was_below and at <= _num(after) + TEPS
+                if held and _num(after) < at - TEPS:  # fell back below: the blocked spell is over
                     e.data[hk] = False
                     sim.folder.state.bump()
                     held = False
-                if not (crossed or (held and _num(after) >= at - EPS)):
+                if not (crossed or (held and _num(after) >= at - TEPS)):
                     continue
                 if t.get("when") is not None and not sim.ev(
                         t["when"], {"entry": row}, "transitions.%s.%s.when" % (lname, t["id"])):
@@ -706,6 +809,10 @@ class Tick:
                 if t.get("roll") or t.get("stop"):
                     self._owe(sim, day, "transition:%s" % t["id"], t.get("roll") or t["id"], eid,
                               stop=t.get("stop"))
+            cur = (sim.folder.state.lists.get(lname) or {}).get(eid)  # after any effects
+            end = (cur or e).data.get(field)
+            for tid, at in seen.items():
+                sim.tr_prev[(lname, eid, tid)] = (end, at, cur or e)
 
     def _template(self, sim, eff, row, lname, tid):
         out = {}
@@ -826,30 +933,50 @@ def check_ticks(sheet):
     Each tick is replayed from its recorded start, occurrences and checkpoint mode
     over the ledger without its own file and without any later tick, and its
     written events are compared with what the flows give now."""
-    ends = []
+    ends, out = [], []
     for hf in sheet.history:
         for raw in hf.events:
             t = raw.get("tick") if isinstance(raw, dict) else None
             if isinstance(t, dict) and t.get("end") and hf.stem == "tick-%s" % t.get("id"):
+                if not (dates.is_valid(t.get("from")) and dates.is_valid(t.get("through"))):
+                    out.append({"code": "tick-drift", "ref": hf.stem,
+                                "message": "tick %s cannot be replayed: its end event has no "
+                                "valid from/through (hand-edited?)" % t.get("id")})
+                    continue
                 ends.append((sheet.calendar.day(t["through"]), t))
     ends.sort(key=lambda x: x[0])
     stems = ["tick-%s" % t["id"] for _, t in ends]
-    out = []
+    # every tick in the tree (a mounted sheet may have ticked on its own): a replay leaves
+    # out each one that ran on or after its start, not only this sheet's later ones
+    from .undo import tree
+    tree_ticks = []
+    for s in tree(sheet)[0]:
+        for hf in s.history:
+            for raw in hf.events:
+                t = raw.get("tick") if isinstance(raw, dict) else None
+                if isinstance(t, dict) and t.get("end") and dates.is_valid(t.get("through")):
+                    tree_ticks.append((hf.stem, s.calendar.day(t["through"], end=True)))
     for i, (_, t) in enumerate(ends):
+        root = t.get("root")
+        if root not in (None, ".") and os.path.realpath(os.path.join(sheet.dir, str(root))) \
+                != os.path.realpath(sheet.dir):
+            continue  # run from an ancestor (this sheet may have been unmounted mid-tick): check it there
+        start_d = sheet.calendar.day(t["from"])
+        ignore = set(stems[i:]) | {st for st, d in tree_ticks if d >= start_d}
         try:
             # stops off: the recorded `through` is where it ended (a stop, or --no-stop)
             tk = Tick(sheet, t["id"], t["through"], start=t["from"],
                       occurrences=[tuple(o) for o in t.get("occur") or []],
-                      checkpoint=t.get("checkpoint", "month"), ignore=stems[i:], stops=False)
+                      checkpoint=t.get("checkpoint", "month"), ignore=ignore, stops=False)
             tk.run()
-        except SheetError as exc:
+        except (SheetError, KeyError, TypeError, ValueError) as exc:  # hand-edited metadata
             out.append({"code": "tick-drift", "message": "tick %s cannot be replayed: %s"
                         % (t["id"], exc)})
             continue
         for sim in tk.sims:
             stored = _stored(sim.sheet.path, stems[i])
             now = [_comparable(e) for e in sim.out]
-            if [_comparable(e) for e in stored] != now:
+            if not _same([_comparable(e) for e in stored], now):
                 out.append({"code": "tick-drift", "message": "tick %s on %s: the flows now give "
                             "different results than were written (re-tick, or let it stand)"
                             % (t["id"], sim.name), "ref": stems[i]})
@@ -862,14 +989,31 @@ def _stored(sheet_path, stem):
     p = os.path.join(os.path.dirname(sheet_path), "history", stem + ".json")
     if not os.path.exists(p):
         return []
-    with open(p, encoding="utf-8") as fh:
-        return json_load(fh).get("events", [])
+    try:
+        with open(p, encoding="utf-8-sig") as fh:
+            data = json_load(fh)
+    except (OSError, ValueError):
+        return [{"unreadable": p}]  # compares unequal: reported as drift, not a traceback
+    return data.get("events", []) if isinstance(data, dict) else []
 
 
 def _comparable(e):
-    t = dict(e.get("tick") or {})
+    if not isinstance(e, dict):
+        return ("not an event", repr(e))
+    t = dict(e["tick"]) if isinstance(e.get("tick"), dict) else {}
     t.pop("owed", None)
     return (e.get("date"), normalise(e.get("effects")), t.get("kind"), t.get("carry"))
+
+
+def _same(a, b):
+    """Equal, numbers to within 2e-6: ticks written before 2026-12-02 stored 6 places."""
+    if is_number(a) and is_number(b) and not isinstance(a, bool) and not isinstance(b, bool):
+        return abs(a - b) <= 2e-6
+    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
+        return len(a) == len(b) and all(_same(x, y) for x, y in zip(a, b))
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(_same(a[k], b[k]) for k in a)
+    return a == b
 
 
 def _iid(inst):
@@ -906,13 +1050,13 @@ def _diff(sim):
     for k, v in a.values.items():
         s = b.values.get(k)
         if is_number(v) and not isinstance(v, bool):
-            target = _round(v) if _integer(m, k) else round(v, 6)
+            target = _round(v) if _integer(m, k) else round(v, PLACES)
             if k not in b.values:
                 s = sim.shadow._current(k)  # a never-set stock folds from its default
             base = s if is_number(s) else 0
             d = target - base
             if abs(d) > EPS:
-                effects.append({"add": k, "by": normalise(round(d, 6))})
+                effects.append({"add": k, "by": normalise(round(d, PLACES))})
         elif v != s and k in b.values:
             effects.append({"set": k, "to": copy.deepcopy(v)})
     for lname, entries in a.lists.items():
@@ -926,9 +1070,9 @@ def _diff(sim):
             for f, v in e.data.items():
                 s = se.data.get(f)
                 if is_number(v) and not isinstance(v, bool) and (s is None or is_number(s)):
-                    d = round(v, 6) - (s or 0)
+                    d = round(v, PLACES) - (s or 0)
                     if abs(d) > EPS:
-                        adds[f] = normalise(round(d, 6))
+                        adds[f] = normalise(round(d, PLACES))
                 elif v != s:
                     sets[f] = copy.deepcopy(v)
             if adds or sets:

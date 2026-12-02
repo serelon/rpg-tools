@@ -110,7 +110,7 @@ def read_history_raw(path, source):
     if not os.path.exists(path):
         return {"source": source, "events": []}
     try:
-        with open(path, encoding="utf-8") as fh:
+        with open(path, encoding="utf-8-sig") as fh:
             data = json_load(fh)
     except (OSError, ValueError) as exc:  # JSONDecodeError is a ValueError
         raise SheetError("cannot append to %s: %s" % (path, exc))

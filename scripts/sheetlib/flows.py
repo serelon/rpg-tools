@@ -263,6 +263,10 @@ class TickRules:
                                                  "blocked", "stop", "note")]
                 if bad:
                     raise SheetError("%s: unknown key(s) %s" % (site, ", ".join(sorted(bad))))
+                if t.get("field", "progress") in ((model.lists[lname] or {}).get("fields") or {}):
+                    raise SheetError("%s: field %r is computed (lists.%s.fields); a transition "
+                                     "watches a stored field the flows move" % (site, t.get(
+                                         "field", "progress"), lname))
                 out.append({"id": tid, "field": t.get("field", "progress"),
                             "at": compile_slot(t["at"], site + ".at"),
                             "when": compile_slot(t["when"], site + ".when") if "when" in t else None,
