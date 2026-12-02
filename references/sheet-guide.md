@@ -351,7 +351,7 @@ gives the position.
 | `all(xs)`, `any(xs)` | truth of every / some item (`all([])` is true) |
 | `select(xs, flags)` | the items of `xs` whose matching flag is truthy: `sum(select(list.gear[*].w, list.gear[*].big))` is a filtered sum |
 | `bor(xs)` | bitwise OR of non-negative whole numbers in a list or object's values; `None` skipped (an entry without the field projects as `None`); empty → 0. For bitmasks: `bor(select(list.crew[*].pieces, list.crew[*].on_duty))` pools what a group covers |
-| `match(xs, v)` | a list of flags, true where an item equals `v`: with `select`, a group-by: `sum(select(list.rooms[*].crop, match(list.rooms[*].district, entry.id)))` |
+| `match(xs, v)` | a list of flags, true where an item equals `v` (a number matches its text, so `--set zone=2` finds id `"2"`): with `select`, a group-by: `sum(select(list.rooms[*].crop, match(list.rooms[*].district, entry.id)))` |
 | `sqrt(x)` | square root of a non-negative number |
 | `bits(n)` | number of set bits in a non-negative whole number (`bits(254)` = 7) |
 | `lowbit(x)` | the lowest set bit as a value (`lowbit(12)` = 4; 0 → 0) |
@@ -609,7 +609,8 @@ sheet.py tick fleet --id voyage1 --to 2853-03-02 \
     --occur jump@2853-02-18:distance=9,lane=charted --itinerary voyage.json
 ```
 
-- `--from` is the first simulated day (needed only for a sheet's first tick); `--to` the
+- `--from` is the first simulated day (needed only for a sheet's first tick, and never
+  later than the day after its last tick: a gap is refused); `--to` the
   last (a month means its last day). The itinerary file is `[{"occur", "date", "params"}]`.
 - A day, in order: the ledger's own events dated that day are applied (session events in
   the middle of a skip count) → capacities reset → occurrences → flows (children's first)
@@ -704,7 +705,9 @@ Blocks use it by name, or as `{"use": NAME, "vars": {"k": EXPR}, "width": N, "he
   `viewBox="0 0 100 10"`; its marks still draw over the art, at the same share of its
   width).
 
-`{name}` placeholders in attribute values and text take the vars (escaped). Art is
+`{name}` placeholders (lowercase names; other var names are refused at load) in attribute
+values and text take the vars (escaped); `url(#{name})` and `href="#{name}"` pick an
+internal id by state, and the filled value is checked again. Art is
 sanitised at load by an allowlist: drawing elements only (`svg g path rect circle ellipse
 line polyline polygon text tspan title desc defs linearGradient radialGradient stop
 clipPath mask pattern symbol use marker`); `script`, `foreignObject`, `image`, `a`, `style`

@@ -235,6 +235,16 @@ MAX_TEXT = 500
 _FMT_RE = re.compile(r"\{(\.\d)?\}")
 
 
+def _key_eq(a, b):
+    """match(): ids are text, but --set zone=2 stores a number: 2 matches "2"."""
+    if a == b:
+        return True
+    for x, y in ((a, b), (b, a)):
+        if isinstance(x, str) and is_number(y) and not isinstance(y, bool):
+            return x == str(normalise(y))
+    return False
+
+
 def round_half(v):
     """Whole number, halves away from zero (Python's round() goes to even, so a card could
     show margin -6 beside capacity 175 and load 180)."""
@@ -617,7 +627,7 @@ class Evaluator:
             return math.sqrt(x)
         if name == "match":
             need(2)
-            return [x == args[1] for x in _items(args[0], "match")]
+            return [_key_eq(x, args[1]) for x in _items(args[0], "match")]
         if name == "select":
             need(2)
             xs, flags = _items(args[0], "select"), _items(args[1], "select")

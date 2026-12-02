@@ -99,7 +99,11 @@ def plan(sheet, after, sources=()):
                                                 "sheet that ran it" % (s.id, hf.rel))
                         continue
                 ran_by = os.path.realpath(os.path.join(s.dir, root))
-                if ran_by != os.path.realpath(sheet.dir):
+                # a stored path goes stale when a folder moves: the undo sheet's own part of
+                # the same tick, run from itself, settles who ran it
+                own = any(h.stem == hf.stem and (_end(h) or {}).get("root") in (None, ".")
+                          for h in sheet.history)
+                if ran_by != os.path.realpath(sheet.dir) and not own:
                     out["conflicts"].append("%s: %s was run from %s; undo from there so the "
                                             "whole tick goes" % (s.id, hf.rel, root))
                     continue

@@ -123,11 +123,20 @@ def _clean(el):
         else:
             _clean(child)
     for k in list(el.attrib):
-        _check_attr(el, k, el.attrib[k])
+        _check_attr(el, k, el.attrib[k], template=True)
 
 
-def _check_attr(el, k, v):
-    """Keep, rewrite (style) or drop one attribute."""
+def _check_attr(el, k, v, template=False):
+    """Keep, rewrite (style) or drop one attribute. ``template``: at load, ``{name}``
+    placeholders are checked as a neutral word (and kept); render checks the filled value."""
+    if template and _VAR.search(v):
+        probe = _VAR.sub("v", v)
+        if probe != v:
+            tmp = ET.Element("x", {k: probe})
+            _check_attr(tmp, k, probe)
+            if tmp.get(k) is None:
+                del el.attrib[k]
+            return
     local = _local(k)
     name = local.lower()
     if name.startswith("on") or (k.startswith("{") and not k.startswith("{%s}" % XLINK)):
@@ -167,8 +176,12 @@ def render(root, prefix, vars_=None, width=None, height=None):
             name = _local(k)
             if name == "id":
                 n.set(k, "%s-%s" % (prefix, v))
-            elif name == "href" and v[1:] in ids:
-                n.set(k, "#%s-%s" % (prefix, v[1:]))
+            elif name == "href":
+                v = fill(v)  # filled first, so href="#{sym}" finds (and prefixes) its symbol
+                if v[1:] in ids:
+                    n.set(k, "#%s-%s" % (prefix, v[1:]))
+                else:
+                    _check_attr(n, k, v)
             else:
                 _check_attr(n, k, fill(v))  # a filled-in value is checked like pack art
         if n.text:

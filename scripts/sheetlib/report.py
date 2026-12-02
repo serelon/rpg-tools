@@ -119,6 +119,10 @@ def _art_ref(v, site, names):
     vs = v.get("vars") or {}
     if not isinstance(vs, dict):
         raise SheetError("%s.vars must be an object" % site)
+    bad = [k for k in vs if not artlib._VAR.fullmatch("{%s}" % k)]
+    if bad:  # the art's {name} placeholders are lowercase: these could never fill
+        raise SheetError("%s.vars: %s: names are lowercase letters, digits and _"
+                         % (site, ", ".join(sorted(map(str, bad)))))
     return {"use": v["use"], "width": v.get("width"), "height": v.get("height"),
             "vars": {k: compile_slot(x, "%s.vars.%s" % (site, k)) for k, x in vs.items()}}
 
