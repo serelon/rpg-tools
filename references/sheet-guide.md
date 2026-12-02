@@ -659,7 +659,7 @@ A rerolled turn leaves the discarded turn's writes on disk. Three tools:
 
 ### Report
 
-`sheet.py report SHEET [--inline] [--at D] [--since TICKID] [--thread TEXT ...]` renders a
+`sheet.py report SHEET [--inline|--lean|--md] [--at D] [--since TICKID] [--thread TEXT ...]` renders a
 status page whose content the pack declares in its shape:
 
 ```json
@@ -693,6 +693,16 @@ status page whose content the pack declares in its shape:
   Tabler outline icons, flat styling, inline styles, no scripts; buttons call the host's
   `sendPrompt()`. Without `--inline` it writes a whole page with default colours. Every
   value is HTML-escaped. The content is the pack's: the engine knows nothing of hives.
+- `--lean` writes a **small** widget fragment from the same block, for hosts where the
+  agent retypes the fragment (Desktop's widget call takes one string): no banner, divider,
+  meter art or column art (meters are plain bars with their marks; a card keeps its one
+  art piece), no buttons, and the repeated styling sits once in a `<style>` block (class
+  names under `.shr`). Seed-flight's hive: about 5.8 KB against 27 KB for `--inline`.
+- `--md` writes the same content as **short markdown** for a chat reply: the header,
+  cards as `- **label** value · sub`, meters as `value of max · text`, each column as a
+  list (badges in brackets; owed rows prefixed bell/thread/roll), "and N more", and "Since
+  last skip". No HTML, no art; formatting characters in values are escaped. The everyday
+  view after a skip; `--lean` for moments, `--inline` when the full art is wanted.
 
 **Art.** A pack can bring its own SVG: `"art": {"comb": "art/comb.svg", "dot": "<svg ...>"}`
 (a path relative to the shape file that declares it, or inline SVG, at most 256 KB each).
@@ -743,7 +753,7 @@ sheet.py validate SHEET [--at D] [--strict] [--ticks] [--json]   # --ticks: repl
 sheet.py tick SHEET --id ID [--from D] --to D [--occur NAME@D[:k=v,...]] [--itinerary F]
               [--checkpoint day|week|month|skip] [--resume] [--no-stop] [--dry-run] [--json]
 sheet.py undo SHEET --after D [--source S ...] [--dry-run]
-sheet.py report SHEET [--inline] [--at D] [--since TICKID] [--thread TEXT ...]
+sheet.py report SHEET [--inline|--lean|--md] [--at D] [--since TICKID] [--thread TEXT ...]
 sheet.py quote SHEET KEY [--by N] [--at D] [--json]    # bond.strength 2→4: 3 + 4 = 7 training
 sheet.py history SHEET [KEY] [--at D] [--json]         # date  ref  when  effects
 sheet.py diff SHEET --from D --to D [--player] [--json]

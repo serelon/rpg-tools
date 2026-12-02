@@ -1264,3 +1264,58 @@ class TestNightRound4(TickCase):
         self.tick(mom, "m2", "1200-02-28", start="1200-02-01")
         with self.assertRaises(SheetError):
             undo.plan(load_sheet(mom), "1200-01-31")
+
+
+class TestReportLeanAndMarkdown(TickCase):
+    REPORT = TestReport.REPORT
+    make = TestReport.make
+    ART = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4"><circle r="2"/></svg>'
+
+    def _made(self):
+        report = json.loads(json.dumps(self.REPORT))
+        report["art"] = {"dot": self.ART}
+        report["banner"] = "dot"
+        report["divider"] = "dot"
+        report["cards"][0]["art"] = "dot"
+        report["meters"][0]["art"] = "dot"
+        report["columns"][0]["art"] = "dot"
+        v = self.make(report)
+        self.tick(v, "t1", "1200-01-03", start="1200-01-01")
+        return v
+
+    def test_lean_widget(self):
+        v = self._made()
+        code, out, err = cli("report", v, "--lean", "--since", "t1", "--thread", "a <thread>")
+        self.assertEqual(code, 0, err)
+        self.assertTrue(out.startswith("<style>"))
+        self.assertEqual(out.count("<svg"), 1)  # the card's art only: no banner/divider/meter/column art
+        self.assertIn("3 folk, margin 0", out)
+        self.assertIn("&lt;room 0&gt;", out)
+        self.assertNotIn("<room", out)
+        self.assertIn("and 3 more", out)
+        self.assertIn("a &lt;thread&gt;", out)
+        self.assertIn("dashed", out)
+        self.assertIn("Since last skip", out)
+        self.assertNotIn("<button", out)
+        code, full, err = cli("report", v, "--inline", "--since", "t1", "--thread", "a <thread>")
+        self.assertLess(len(out), len(full))
+
+    def test_markdown(self):
+        v = self._made()
+        code, out, err = cli("report", v, "--md", "--since", "t1", "--thread", "a <thread>")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("<", out.replace("\\<", ""))
+        self.assertNotIn("svg", out)
+        self.assertIn("**day 1200-01-03**", out)
+        self.assertIn("- **Folk** 3 · 1.2 each", out)
+        self.assertNotIn("Honey", out)
+        self.assertIn("- **Food** 4 of 10 · \\<b\\>", out)
+        self.assertIn("- \\<room 0\\> (farm)", out)
+        self.assertIn("- and 3 more", out)
+        self.assertIn("- thread: a \\<thread\\>", out)
+        self.assertIn("**Since last skip**", out)
+
+    def test_modes_exclude_each_other(self):
+        v = self._made()
+        code, out, err = cli("report", v, "--md", "--lean")
+        self.assertEqual(code, 2)
