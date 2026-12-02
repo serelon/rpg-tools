@@ -358,6 +358,14 @@ def render(res, inline=True, since=None, threads=()):
 
 
 def _list_rows(c, col, i):
+    return ['<div style="display:flex;justify-content:space-between;gap:8px;font-size:13px;'
+            'padding:2px 0"><span>%s</span>%s</div>'
+            % (esc(text), _badge(badge, tone) if badge not in (None, "") else "")
+            for text, badge, tone in _list_data(c, col, i)]
+
+
+def _list_data(c, col, i):
+    """[(text, badge, tone)] for one list column, filtered and ordered."""
     rows = (c.res.aenv.list_view() or {}).get(col["list"], [])
     s = "report.columns[%d]" % i
     if col["where"] is not None:
@@ -374,29 +382,206 @@ def _list_rows(c, col, i):
         text = c.ev(col["text"], {"entry": r}, s + ".text") if col["text"] is not None else r["id"]
         badge = c.ev(col["badge"], {"entry": r}, s + ".badge")
         tone = c.ev(col["tone"], {"entry": r}, s + ".tone")
-        out.append('<div style="display:flex;justify-content:space-between;gap:8px;font-size:13px;'
-                   'padding:2px 0"><span>%s</span>%s</div>'
-                   % (esc(text), _badge(badge, tone) if badge not in (None, "") else ""))
+        out.append((text, badge, tone))
     return out
 
 
 def _owed_rows(c, res, owed, threads):
-    # bells and threads first: they are what is true or asked for now, and the owed rolls
-    # (listed again under "Since last skip") must not push them past the column's limit
+    return ['<div style="font-size:13px;padding:2px 0">%s %s</div>' % (_badge(b, t), esc(text))
+            for b, t, text in _owed_data(c, res, owed, threads)]
+
+
+def _owed_data(c, res, owed, threads):
+    """[(badge, tone, text)]: bells and threads first (what is true or asked for now; the
+    owed rolls, listed again under "Since last skip", must not push them past the limit)."""
     out = []
     for rid, rd in res.model.tick.rolls.items():  # sheet-wide rolls true right now: bells
         if rd["scope"] == "sheet" and c.ev(rd["when"], site="rolls.%s.when" % rid):
-            out.append('<div style="font-size:13px;padding:2px 0">%s %s</div>'
-                       % (_badge("bell", "danger"), esc(rd["message"])))
+            out.append(("bell", "danger", rd["message"]))
     for t in threads:
-        out.append('<div style="font-size:13px;padding:2px 0">%s %s</div>'
-                   % (_badge("thread", "accent"), esc(t)))
+        out.append(("thread", "accent", t))
     for o in owed:
-        out.append('<div style="font-size:13px;padding:2px 0">%s %s%s%s</div>' % (
-            _badge("roll", "warning"), esc(o.get("message")),
-            (" · " + esc(o["entry"])) if o.get("entry") else "",
-            (" · " + esc(o["date"])) if o.get("date") else ""))
+        out.append(("roll", "warning", "%s%s%s" % (
+            o.get("message") or "", (" · %s" % o["entry"]) if o.get("entry") else "",
+            (" · %s" % o["date"]) if o.get("date") else "")))
     return out
+
+
+def _owed_of(since):
+    if not since:
+        return []
+    end = next((e["tick"] for e in reversed(since) if isinstance(e.get("tick"), dict)
+                and e["tick"].get("end")), {})
+    return list(end.get("owed") or [])
+
+
+def _since_lines(rep, since, owed):
+    if not (rep["since"] and since):
+        return []
+    groups = {}
+    for o in owed:
+        groups.setdefault(o.get("roll"), []).append(o.get("entry") or o.get("date"))
+    trs = [e for e in since if (e.get("tick") or {}).get("kind") == "transition"]
+    lines = ["%s: %s" % (k, ", ".join(str(x) for x in v)) for k, v in groups.items()]
+    return lines + ["%s %s" % (e.get("date"), e.get("when", "")) for e in trs]
+
+
+def gather(c, res, since=None, threads=()):
+    """The report's content as plain data (no markup): what the lean widget and the
+    markdown view print. The full widget (``render``) predates it and keeps its own pass."""
+    rep = res.model.report
+    owed = _owed_of(since)
+    d = {"summary": c.ev(rep["summary"], site="report.summary"),
+         "header": c.ev(rep["header"], site="report.header"),
+         "cards": [], "meters": [], "columns": [], "since": _since_lines(rep, since, owed)}
+    for i, cd in enumerate(rep["cards"]):
+        s = "report.cards[%d]" % i
+        v = c.ev(cd["value"], site=s + ".value")
+        if v is None:
+            continue
+        d["cards"].append({"label": cd["label"], "value": v, "art": cd["art"],
+                           "sub": c.ev(cd["sub"], site=s + ".sub"),
+                           "tone": _tone(c.ev(cd["tone"], site=s + ".tone"))})
+    for i, m in enumerate(rep["meters"]):
+        s = "report.meters[%d]" % i
+        v, mx = c.ev(m["value"], site=s + ".value"), c.ev(m["max"], site=s + ".max")
+        if v is None:
+            continue
+        if not (is_number(v) and is_number(mx) and mx > 0):
+            res.sink.expr_error(s, "meter needs a number value and a positive max")
+            continue
+        marks = []
+        for j, mk in enumerate(m["marks"]):
+            at = c.ev(mk["at"], site="%s.marks[%d].at" % (s, j))
+            if is_number(at):
+                marks.append({"at": at, "style": mk["style"],
+                              "label": c.ev(mk["label"], site="%s.marks[%d].label" % (s, j)),
+                              "tone": _tone(c.ev(mk["tone"], site="%s.marks[%d].tone" % (s, j)))})
+        d["meters"].append({"label": m["label"], "value": v, "max": mx, "color": m["color"],
+                            "text": c.ev(m["text"], site=s + ".text"), "marks": marks})
+    for i, col in enumerate(rep["columns"]):
+        if col["owed"]:
+            rows = [(text, b, t) for b, t, text in _owed_data(c, res, owed, threads)]
+        else:
+            rows = _list_data(c, col, i)
+        d["columns"].append({"title": col["title"], "owed": col["owed"],
+                             "rows": rows[:col["limit"]],
+                             "more": max(0, len(rows) - col["limit"])})
+    return d
+
+
+_LEAN_CSS = (".shr{max-width:680px;font-size:14px;line-height:1.45;color:var(--text-primary)}"
+             ".shr .g{display:grid;gap:8px;margin-bottom:10px;"
+             "grid-template-columns:repeat(auto-fit,minmax(140px,1fr))}"
+             ".shr .cd{background:var(--bg-neutral);border-radius:12px;padding:8px 12px}"
+             ".shr .l,.shr .h{font-size:13px;color:var(--text-secondary)}"
+             ".shr .v{font-size:22px;font-weight:500}.shr .s{font-size:12px;color:var(--text-muted)}"
+             ".shr .f{float:right}.shr .bar{position:relative;height:10px;margin:4px 0 12px;"
+             "background:var(--bg-neutral);border-radius:var(--radius)}"
+             ".shr .bar>i{position:absolute;top:0;bottom:0;left:0;border-radius:var(--radius)}"
+             ".shr .bar>b{position:absolute;top:-3px;bottom:-3px}"
+             ".shr .cl{border:0.5px solid var(--border);border-radius:12px;padding:8px 12px;min-width:0}"
+             ".shr .t{font-size:13px;font-weight:500;margin-bottom:4px}"
+             ".shr .r{display:flex;justify-content:space-between;gap:8px;font-size:13px}"
+             ".shr .m{font-size:12px;color:var(--text-muted)}"
+             ".shr .k{font-size:11px;padding:1px 7px;border-radius:var(--radius);white-space:nowrap;"
+             "background:var(--bg-neutral);color:var(--text-secondary)}"
+             + "".join(".shr .k.%s{background:var(--bg-%s);color:var(--text-%s)}"
+                       ".shr .%s{color:var(--text-%s)}" % (t, t, t, t[0] + "t", t) for t in TONES))
+
+
+def render_lean(res, since=None, threads=()):
+    """A small widget fragment: cards (one art piece each at most), meters as bars, the
+    columns, "since last skip". No banner, no divider, no meter or column art; repeated
+    styling lives once in a <style> block."""
+    if res.model.report is None:
+        raise SheetError("this pack's shape has no report block")
+    c = Ctx(res)
+    d = gather(c, res, since, threads)
+    k = lambda text, tone: '<span class="k%s">%s</span>' % (  # noqa: E731
+        " " + tone if _tone(tone) else "", esc(text))
+    P = ['<style>%s</style><div class="shr"><h2 class="sr-only">%s</h2>'
+         % (_LEAN_CSS, esc(d["summary"]))]
+    if d["header"] not in (None, ""):
+        P.append('<p class="h" style="margin:0 0 8px">%s</p>' % esc(d["header"]))
+    if d["cards"]:
+        P.append('<div class="g">%s</div>' % "".join(
+            '<div class="cd">%s<div class="l">%s</div><div class="v%s">%s</div>%s</div>' % (
+                '<span class="f">%s</span>' % c.art(cd["art"], {"value": cd["value"]}, height=24,
+                                                    site="report.cards.art") if cd["art"] else "",
+                esc(cd["label"]), " %st" % cd["tone"][0] if cd["tone"] else "",
+                esc(_txt(cd["value"])),
+                '<div class="s">%s</div>' % esc(cd["sub"]) if cd["sub"] not in (None, "") else "")
+            for cd in d["cards"]))
+    for m in d["meters"]:
+        pct = lambda x: max(0.0, min(100.0, 100.0 * x / m["max"]))  # noqa: E731
+        marks = "".join('<b title="%s" style="left:%.1f%%;border-left:2px %s var(--text-%s)"></b>'
+                        % (esc(mk["label"]), pct(mk["at"]), mk["style"], mk["tone"] or "primary")
+                        for mk in m["marks"])
+        P.append('<div class="l">%s%s</div><div class="bar"><i style="width:%.1f%%;background:%s">'
+                 '</i>%s</div>' % (esc(m["label"]), " · " + esc(m["text"])
+                                  if m["text"] not in (None, "") else "",
+                                  pct(m["value"]), m["color"], marks))
+    cols = []
+    for col in d["columns"]:
+        if col["owed"]:
+            rows = ['<div class="r"><span>%s %s</span></div>' % (k(b, t), esc(text))
+                    for text, b, t in col["rows"]]
+        else:
+            rows = ['<div class="r"><span>%s</span>%s</div>' % (
+                esc(text), k(b, t) if b not in (None, "") else "") for text, b, t in col["rows"]]
+        if not rows:
+            rows = ['<div class="m">nothing</div>']
+        if col["more"]:
+            rows.append('<div class="m">and %d more</div>' % col["more"])
+        cols.append('<div class="cl"><div class="t">%s</div>%s</div>' % (esc(col["title"]),
+                                                                          "".join(rows)))
+    if cols:
+        P.append('<div class="g" style="grid-template-columns:repeat(%d,minmax(0,1fr))">%s</div>'
+                 % (min(2, len(cols)), "".join(cols)))
+    if d["since"]:
+        P.append('<div class="m"><b>Since last skip</b><br>%s</div>'
+                 % "<br>".join(esc(x) for x in d["since"]))
+    P.append("</div>")
+    return "".join(P)
+
+
+def _md(v):
+    """Markdown-safe text: the characters that would format, escaped."""
+    s = _txt(v) if is_number(v) and not isinstance(v, bool) else ("" if v is None else str(v))
+    s = " ".join(s.split())
+    return "".join("\\" + ch if ch in "\\`*_[]<>|#~" else ch for ch in s)
+
+
+def render_md(res, since=None, threads=()):
+    """The report as short markdown for a chat reply (no HTML, no art)."""
+    if res.model.report is None:
+        raise SheetError("this pack's shape has no report block")
+    d = gather(Ctx(res), res, since, threads)
+    L = []
+    if d["header"] not in (None, ""):
+        L.append("**%s**" % _md(d["header"]))
+    elif d["summary"] not in (None, ""):
+        L.append("**%s**" % _md(d["summary"]))
+    if d["cards"]:
+        L.append("")
+        L.extend("- **%s** %s%s" % (_md(cd["label"]), _md(cd["value"]),
+                                    " · %s" % _md(cd["sub"]) if cd["sub"] not in (None, "") else "")
+                 for cd in d["cards"])
+    for m in d["meters"]:
+        L.append("- **%s** %s of %s%s" % (_md(m["label"]), _md(m["value"]), _md(m["max"]),
+                                          " · %s" % _md(m["text"]) if m["text"] not in (None, "") else ""))
+    for col in d["columns"]:
+        L += ["", "**%s**" % _md(col["title"])]
+        rows = ["- %s%s" % (("%s: " % _md(b)) if col["owed"] else "", _md(text))
+                + ("" if col["owed"] or b in (None, "") else " (%s)" % _md(b))
+                for text, b, t in col["rows"]] or ["- nothing"]
+        if col["more"]:
+            rows.append("- and %d more" % col["more"])
+        L.extend(rows)
+    if d["since"]:
+        L += ["", "**Since last skip**"] + ["- %s" % _md(x) for x in d["since"]]
+    return "\n".join(L) + "\n"
 
 
 _DEFAULTS = """:root{--text-primary:#1f2328;--text-secondary:#4b5563;--text-muted:#6b7280;

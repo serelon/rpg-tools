@@ -18,7 +18,7 @@ A character is resolved, not stored: a ledger of dated events
     sheet.py tick SHEET --id ID [--from D] --to D [--occur NAME@D[:k=v]] [--itinerary F]
                  [--checkpoint day|week|month|skip] [--dry-run] [--json]
     sheet.py undo SHEET --after D [--source S ...] [--dry-run]
-    sheet.py report SHEET [--inline] [--at D] [--since TICKID] [--thread TEXT ...]
+    sheet.py report SHEET [--inline|--lean|--md] [--at D] [--since TICKID] [--thread TEXT ...]
     sheet.py history SHEET [KEY] [--at D] [--json]
     sheet.py diff SHEET --from D --to D [--player] [--json]
 
@@ -492,14 +492,20 @@ def _tick_text(a, t, rep, plans):
 
 
 def cmd_report(a):
-    from sheetlib.report import render
+    from sheetlib.report import render, render_lean, render_md
     sheet = load_sheet(a.sheet)
     doc, res = resolve_full(sheet, at=a.at, view="gm")
     since = None
     if a.since:
         path = os.path.join(sheet.dir, "history", "tick-%s.json" % a.since)
         since = _tick_events(path, "--since %s" % a.since)
-    out(render(res, inline=a.inline, since=since, threads=a.thread or []))
+    threads = a.thread or []
+    if a.md:
+        out(render_md(res, since=since, threads=threads).rstrip("\n"))
+    elif a.lean:
+        out(render_lean(res, since=since, threads=threads))
+    else:
+        out(render(res, inline=a.inline, since=since, threads=threads))
     emit_warnings(res.warnings, a.quiet)
     return 0
 
@@ -753,8 +759,13 @@ def build_parser():
     sp.set_defaults(func=cmd_tick)
 
     sp = base("report", "HTML status page declared by the pack's shape report block")
-    sp.add_argument("--inline", action="store_true",
-                    help="an HTML fragment for a chat widget host, not a whole page")
+    mode = sp.add_mutually_exclusive_group()
+    mode.add_argument("--inline", action="store_true",
+                      help="the full HTML fragment for a chat widget host (banner and all art)")
+    mode.add_argument("--lean", action="store_true",
+                      help="a small widget fragment: no banner, divider, meter or column art")
+    mode.add_argument("--md", action="store_true",
+                      help="short markdown for a chat reply (no HTML, no art)")
     sp.add_argument("--at", type=date_arg)
     sp.add_argument("--since", metavar="TICKID", help="add what that tick owed and did")
     sp.add_argument("--thread", action="append", metavar="TEXT", help="an open thread to list")
