@@ -423,20 +423,36 @@ def filter_by_gender(entries: List[Dict], gender: str, category: Optional[str] =
 
 
 def filter_by_tags(entries: List[Dict], tag_filter: Optional[List[str]], category: Optional[str] = None) -> List[Dict]:
-    """Keep only entries whose 'tags' include ALL listed filter tags. Untagged entries don't match.
+    """Keep only entries whose 'tags' include ALL listed filter tags.
 
-    If filter is empty/None, returns entries unchanged. If filter excludes everything,
-    warns and returns entries unfiltered.
+    A filter tag only constrains a category if some entry in it carries that tag;
+    a category that doesn't use the tag at all passes through silently (so a
+    tier filter can run over sets that tier only their surnames). If the tags
+    the category does use exclude everything, warns and returns entries unfiltered.
     """
     if not tag_filter:
         return entries
-    required = set(tag_filter)
+    present = {t for e in entries for t in e.get("tags", [])}
+    required = set(tag_filter) & present
+    if not required:
+        return entries
     filtered = [e for e in entries if required.issubset(set(e.get("tags", [])))]
     if filtered:
         return filtered
     if category:
         print(f"Warning: {category} has no entries matching tags {tag_filter}, using unfiltered", file=sys.stderr)
     return entries
+
+
+def roll_tag(nameset: dict, tag_filter: Optional[List[str]]) -> Optional[List[str]]:
+    """Opt-in coherent tier: a nameset's ``tagRoll`` ({tag: weight}) picks one tag per
+    name and adds it to the filter, so every slot of that name shares it. Skipped when
+    the caller's filter already names one of the roll's tags."""
+    roll = nameset.get("tagRoll")
+    if not roll or set(tag_filter or []) & set(roll):
+        return tag_filter
+    tag = random.choices(list(roll), weights=list(roll.values()))[0]
+    return list(tag_filter or []) + [tag]
 
 
 def generate_pattern(pattern: str) -> str:
@@ -724,6 +740,7 @@ def generate_from_aggregate(
     used = set()
 
     for _ in range(count):
+        name_filter = roll_tag(nameset, tag_filter)
         attempts = 0
         name = ""
         label = "(unresolved)"
@@ -737,7 +754,7 @@ def generate_from_aggregate(
                     resolved_id,
                     gender,
                     format_name=format_name,
-                    tag_filter=tag_filter,
+                    tag_filter=name_filter,
                     source_label=source_label,
                     gender_weights=gender_weights,
                     explain=explain,
@@ -789,9 +806,9 @@ def generate_from_aggregate(
                 effective_gender_weights = gender_weights
 
             if "filter" in override:
-                effective_tag_filter = list(tag_filter or []) + list(override["filter"])
+                effective_tag_filter = list(name_filter or []) + list(override["filter"])
             else:
-                effective_tag_filter = tag_filter
+                effective_tag_filter = name_filter
 
             # Per-source format override forces a specific named format on this
             # source (e.g. assigning different name-shapes to repeated sources of
@@ -825,7 +842,7 @@ def generate_from_aggregate(
                 name = sub[0] if sub else ""
             else:
                 name = generate_single_name(
-                    source_nameset, selected_gender, tag_filter=effective_tag_filter, format_name=effective_format
+                    source_nameset, selected_gender, tag_filter=roll_tag(source_nameset, effective_tag_filter), format_name=effective_format
                 )
 
             if name.lower() not in used:
@@ -960,7 +977,7 @@ def generate_from_nameset(nameset_id: str, count: int = 1, gender: Optional[str]
     # pool so the cascade never forces a fallback to unfiltered entries.
     if gender is None and tag_filter:
         anchor_entries = categories.get("firstName") or next(iter(categories.values()), [])
-        required = set(tag_filter)
+        required = set(tag_filter) & {t for e in anchor_entries for t in e.get("tags", [])}
         matching = [e for e in anchor_entries if required.issubset(set(e.get("tags", [])))]
         present = {e.get("gender") for e in matching}
         if matching and not (None in present or "unisex" in present):
@@ -976,10 +993,11 @@ def generate_from_nameset(nameset_id: str, count: int = 1, gender: Optional[str]
         # gendered category — otherwise a female firstName could pair with a
         # male patronym. Matches the grouped and aggregate paths.
         selected_gender = gender if gender else select_gender(gender_weights)
+        name_filter = roll_tag(nameset, tag_filter)
         attempts = 0
         while attempts < 100:
             # Pass gender to build_name_from_format for filtering at selection time
-            name = build_name_from_format(format_str, categories, selected_gender, tag_filter=tag_filter)
+            name = build_name_from_format(format_str, categories, selected_gender, tag_filter=name_filter)
             if name.lower() not in used or count > len(categories.get("firstName", [])):
                 names.append(name)
                 used.add(name.lower())
@@ -987,7 +1005,7 @@ def generate_from_nameset(nameset_id: str, count: int = 1, gender: Optional[str]
             attempts += 1
         else:
             # Ran out of attempts
-            names.append(build_name_from_format(format_str, categories, selected_gender, tag_filter=tag_filter))
+            names.append(build_name_from_format(format_str, categories, selected_gender, tag_filter=name_filter))
 
     return names
 

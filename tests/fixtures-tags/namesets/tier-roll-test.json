@@ -1,0 +1,18 @@
+{
+  "id": "tier-roll-test",
+  "tagRoll": {"high": 1, "low": 1},
+  "formats": {"default": "{firstName} {lastName}"},
+  "nameCategories": {
+    "firstName": [
+      {"name": "Adelheid", "tags": ["high"]},
+      {"name": "Grete", "tags": ["low"]}
+    ],
+    "lastName": [
+      {"name": "vonBerg", "tags": ["high"]},
+      {"name": "Barefoot", "tags": ["low"]}
+    ],
+    "epithet": [
+      {"name": "the-Quiet"}
+    ]
+  }
+}

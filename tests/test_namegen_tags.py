@@ -44,3 +44,24 @@ class TestPerEntryTags(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestTagPresenceAndRoll(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        namegen.discover_namesets(Path(__file__).parent / "fixtures-tags")
+
+    def setUp(self):
+        random.seed(7)
+
+    def test_category_without_the_tag_passes_silently(self):
+        entries = [{"name": "A"}, {"name": "B", "tags": ["other"]}]
+        self.assertEqual(namegen.filter_by_tags(entries, ["low"], "x"), entries)
+
+    def test_tag_roll_is_coherent_per_name(self):
+        pairs = {tuple(namegen.generate_from_nameset("tier-roll-test")[0].split()) for _ in range(40)}
+        self.assertEqual(pairs, {("Adelheid", "vonBerg"), ("Grete", "Barefoot")})
+
+    def test_explicit_filter_overrides_roll(self):
+        for _ in range(20):
+            self.assertEqual(namegen.generate_from_nameset("tier-roll-test", tag_filter=["low"])[0], "Grete Barefoot")
