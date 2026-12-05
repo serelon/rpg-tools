@@ -797,6 +797,26 @@ Apply at the source level via `override.filter`:
 
 The aggregate then pulls only `military`-tagged entries from `core:russian` for that source slot. Lets a single base nameset (`core:russian`) feed multiple aggregates with different sociological tiers.
 
+### Categories that don't use a tag
+
+A filter tag only constrains a category if some entry in that category carries the tag. A category
+that never uses it passes through untouched, with no warning. So a set can tier just its surnames
+(or pools, or clans) and `--filter low` still works: the given names stay open, the surnames narrow.
+If a category *does* use the tag but nothing matches the whole filter, the tool still warns and
+falls back to unfiltered.
+
+### Coherent tiers (`tagRoll`)
+
+Without a filter, each slot draws independently, so a learned high-class given name can land on a
+butcher's surname. A nameset (leaf or aggregate) can opt in to rolling **one** tag per name:
+
+```json
+"tagRoll": {"noble": 2, "high": 10, "middle": 50, "low": 38}
+```
+
+Each name picks one tag by weight and adds it to the filter for every slot, including aggregate
+pool slots. If the caller's filter already names one of the roll's tags, the roll is skipped.
+
 ### Tags vs gender
 
 Gender remains a typed first-class field with cascade semantics, default rolling, and per-placeholder override syntax (`{firstName:female}`). Tags are *additional* axes — use them for everything that isn't gender.
@@ -988,7 +1008,7 @@ All v1 namesets work unchanged. Every v2 capability is opt-in, signaled by the p
 
 - No `namespace` → namespace is `""` (root). Bare-ID resolution still works.
 - No `formats` → existing `format` becomes `formats.default` internally.
-- No `tags` on entries → entries match all tag filters trivially.
+- No `tags` in a category → that category ignores tag filters (see [Categories that don't use a tag](#categories-that-dont-use-a-tag)).
 - No `extends` / `slots` / `override` → behaves exactly as v1.
 - Legacy `firstNames`/`lastNames` arrays still convert to `nameCategories` automatically.
 
