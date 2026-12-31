@@ -520,4 +520,7 @@ def main():
 
 
 if __name__ == "__main__":
+    from lib.cli import configure_output
+
+    configure_output()
     main()

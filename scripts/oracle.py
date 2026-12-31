@@ -493,4 +493,18 @@ def main():
 
 
 if __name__ == "__main__":
+    # Keep this tool usable without the campaign library.
+    import codecs
+    import io
+
+    for stream in (sys.stdout, sys.stderr):
+        if not isinstance(stream, io.TextIOWrapper):
+            continue
+        if codecs.lookup(stream.encoding).name in ("utf-8", "utf-8-sig"):
+            continue
+        try:
+            stream.reconfigure(encoding="utf-8", errors=stream.errors)
+        except io.UnsupportedOperation:
+            # A stream already used for reading cannot change its encoding.
+            continue
     main()
